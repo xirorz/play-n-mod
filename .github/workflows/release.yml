@@ -91,10 +91,11 @@ jobs:
           Copy-Item "LICENSE" "$portableDir/LICENSE"
           Compress-Archive -Path $portableDir -DestinationPath "release-out/Play-n-Mod-$tag-windows-x64-portable.zip" -Force
 
-          Get-ChildItem "release-out/*" | ForEach-Object {
+          $lines = Get-ChildItem "release-out/*" -File | Where-Object { $_.Name -ne "SHA256SUMS-windows.txt" } | ForEach-Object {
             $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$h  $($_.Name)"
-          } | Out-File -Encoding ascii "release-out/SHA256SUMS-windows.txt"
+          }
+          $lines | Out-File -Encoding ascii "release-out/SHA256SUMS-windows.txt"
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -184,7 +185,8 @@ jobs:
           cp "LICENSE" "portable-linux/${PORTABLE_NAME}/LICENSE"
           tar -czf "release-out/${PORTABLE_NAME}-portable.tar.gz" -C portable-linux "${PORTABLE_NAME}"
 
-          (cd release-out && sha256sum * > SHA256SUMS-linux.txt)
+          (cd release-out && sha256sum * > ../SHA256SUMS-linux.txt)
+          mv SHA256SUMS-linux.txt release-out/SHA256SUMS-linux.txt
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
