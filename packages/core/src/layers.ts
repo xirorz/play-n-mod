@@ -370,7 +370,8 @@ export function resolveUserProvidedLayerPath(rawPath: string): string {
     return p.join(runnerRoot, "mods");
   }
 
-  if (!isWinLiteral && fs.existsSync(resolved)) {
+  const canInspectDisk = !isWinLiteral || process.platform === "win32";
+  if (canInspectDisk && fs.existsSync(resolved)) {
     try {
       if (fs.statSync(resolved).isDirectory()) {
         const entries = fs.readdirSync(resolved);
