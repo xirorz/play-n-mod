@@ -12,14 +12,17 @@ import {
   buildHelperToolInvocation,
   computeStagingPlan,
   discoverWineProtonPrefixes,
+  ensureWineDllOverride,
   evaluateRuntimeRequirements,
   extractVerifiedZip,
+  hasWineDllOverride,
   inspectLibraryModPlatformInfo,
   installRuntimeFromZipBytes,
   isProtectedCoreLoaderFilename,
   parseSha256ForAsset,
   prepareThirdPartyZipPackage,
   reconcileStageState,
+  removeWineDllOverride,
   resolveAllLayers,
   resolveLayerModsDir,
   resolveUserProvidedLayerPath,
@@ -877,5 +880,46 @@ describe("@vicedock/core runtime dependency manager", () => {
     const infoWin = inspectLibraryModPlatformInfo(winrtRec, "win32");
     expect(infoWin.windowsOnly).toBe(true);
     expect(infoWin.linuxNotes).toEqual([]);
+
+    // 7. Wine/Proton user.reg xinput1_4 override management
+    const pfxRoot = path.join(rtRoot, "wine-pfx");
+    fs.mkdirSync(path.join(pfxRoot, "pfx"), { recursive: true });
+    const regPath = path.join(pfxRoot, "pfx", "user.reg");
+    fs.writeFileSync(
+      regPath,
+      [
+        "WINE REGISTRY Version 2",
+        "",
+        "[Software\\\\Wine\\\\DllOverrides] 1700000000",
+        '"*d3dcompiler_47"="native"',
+        "",
+        "[Software\\\\Wine\\\\Debug] 1700000000",
+        '"RelayExclude"="ntdll"',
+        "",
+      ].join("\n")
+    );
+    expect(
+      hasWineDllOverride({ winePrefix: pfxRoot, dllName: "xinput1_4", env: {} }).configured
+    ).toBe(false);
+
+    const ensured = ensureWineDllOverride(pfxRoot, "xinput1_4", "native,builtin");
+    expect(ensured.ok).toBe(true);
+    expect(ensured.changed).toBe(true);
+    expect(ensured.userRegPath).toBe(regPath);
+    expect(
+      hasWineDllOverride({ winePrefix: pfxRoot, dllName: "xinput1_4", env: {} })
+    ).toMatchObject({ configured: true, source: "user.reg" });
+    expect(fs.readFileSync(regPath, "utf8")).toContain('"*d3dcompiler_47"="native"');
+    expect(fs.readFileSync(regPath, "utf8")).toContain('"xinput1_4"="native,builtin"');
+
+    // Idempotent second call
+    expect(ensureWineDllOverride(pfxRoot, "xinput1_4", "native,builtin").changed).toBe(false);
+
+    // Removal preserves sibling entries
+    expect(removeWineDllOverride(pfxRoot, "xinput1_4").removed).toBe(true);
+    expect(fs.readFileSync(regPath, "utf8")).toContain('"*d3dcompiler_47"="native"');
+    expect(
+      hasWineDllOverride({ winePrefix: pfxRoot, dllName: "xinput1_4", env: {} }).configured
+    ).toBe(false);
   });
 });

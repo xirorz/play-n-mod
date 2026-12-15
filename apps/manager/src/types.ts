@@ -79,6 +79,14 @@ export interface ResolvedLayerInfo {
   darnerFlagMissing: boolean;
 }
 
+export interface ProtonDllOverrideStatus {
+  needed: boolean;
+  configured: boolean;
+  source: "user.reg" | "linux.env" | "env" | "none";
+  winePrefix: string;
+  userRegPath: string;
+}
+
 export interface RuntimeStatus {
   spec: {
     id: "scripthook-vi" | "vicehook" | "vise";
@@ -95,6 +103,7 @@ export interface RuntimeStatus {
   conflictNotes: string[];
   platformNotes?: string[];
   managedByViceDock: boolean;
+  protonOverride?: ProtonDllOverrideStatus;
 }
 
 export interface ModHelperTool {

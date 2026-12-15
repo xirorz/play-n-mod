@@ -20,9 +20,11 @@ import {
   computeStagingPlan,
   createSaveBackup,
   detectDefaultPaths,
+  ensureWineDllOverride,
   evaluateRuntimeRequirements,
   extractVerifiedZip,
   fetchAndInstallRuntime,
+  hasWineDllOverride,
   inspectLibraryModPlatformInfo,
   listSaveBackups,
   parseCrashReports,
@@ -297,7 +299,12 @@ function buildStateSnapshot() {
   });
   const backups = listSaveBackups(config.paths.saveBackupDir);
   const crashes = parseCrashReports(config.paths.crashesDir);
-  const runtimes = evaluateRuntimeRequirements(library, activeLayer, config.paths.platform);
+  const runtimes = evaluateRuntimeRequirements(
+    library,
+    activeLayer,
+    config.paths.platform,
+    config.layerOverrides[config.activeLayerId]
+  );
   const activeWinePrefix =
     config.paths.platform === "linux"
       ? resolveLinuxWinePrefix(activeLayer, config.layerOverrides[config.activeLayerId])
@@ -342,6 +349,7 @@ export interface LaunchLifecycleOptions {
   autoRevertOnExit: boolean;
   layerId?: LayerId;
   layerInfo?: ResolvedLayerInfo;
+  layerOverride?: LayerOverride;
   stagingMode?: StagingMode;
   dryRun?: boolean;
   expectedAbi?: string;
@@ -435,6 +443,30 @@ export async function executeLaunchLifecycle(
 
   const applied = applyStagingPlan(plan, opts.paths);
   state = { ...state, stagedCount: applied.managedFiles.length };
+
+  // On Linux/Proton, ensure Wine/Proton user.reg has xinput1_4=native,builtin when VISE mods are active
+  if (
+    opts.paths.platform === "linux" &&
+    layerInfo.hasViseCore &&
+    opts.library.some(
+      (m) =>
+        m.enabled &&
+        (m.manifest.loader === "vise" ||
+          m.manifest.files.some((f) => f.target.toLowerCase().startsWith("vise/")))
+    )
+  ) {
+    const winePrefix = resolveLinuxWinePrefix(layerInfo, opts.layerOverride);
+    if (winePrefix) {
+      const check = hasWineDllOverride({
+        winePrefix,
+        dllName: "xinput1_4",
+        activeLayer: layerInfo,
+      });
+      if (!check.configured && check.userRegPath) {
+        ensureWineDllOverride(winePrefix, "xinput1_4", "native,builtin");
+      }
+    }
+  }
 
   const child = spawn(opts.launcherCommand, {
     shell: true,
@@ -602,6 +634,7 @@ async function runCliHooksIfRequested(): Promise<boolean> {
       autoRevertOnExit: config.autoRevertOnExit,
       layerId: config.activeLayerId,
       layerInfo: getActiveLayerInfo(),
+      layerOverride: config.layerOverrides[config.activeLayerId],
       stagingMode: config.stagingMode,
       waitForExit: true,
     });
@@ -671,8 +704,42 @@ const server = http.createServer(async (req, res) => {
       const activeLayer = getActiveLayerInfo();
       sendJson(res, 200, {
         activeLayerId: config.activeLayerId,
-        runtimes: evaluateRuntimeRequirements(library, activeLayer),
+        runtimes: evaluateRuntimeRequirements(
+          library,
+          activeLayer,
+          config.paths.platform,
+          config.layerOverrides[config.activeLayerId]
+        ),
       });
+      return;
+    }
+
+    if (req.method === "POST" && p === "/api/runtimes/vise-override") {
+      if (config.paths.platform !== "linux") {
+        sendJson(res, 200, {
+          override: { ok: true, changed: false, userRegPath: "" },
+          state: buildStateSnapshot(),
+        });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const activeLayer = getActiveLayerInfo();
+      const winePrefix =
+        (typeof body.winePrefix === "string" && body.winePrefix.trim()) ||
+        resolveLinuxWinePrefix(activeLayer, config.layerOverrides[config.activeLayerId]);
+      if (!winePrefix) {
+        sendJson(res, 400, {
+          error:
+            "No Wine/Proton WINEPREFIX was detected. Launch the game once or set Linux WINEPREFIX in Paths & Runtime first.",
+        });
+        return;
+      }
+      const override = ensureWineDllOverride(winePrefix, "xinput1_4", "native,builtin");
+      if (!override.ok) {
+        sendJson(res, 400, { error: override.error || "Unable to update Proton user.reg." });
+        return;
+      }
+      sendJson(res, 200, { override, state: buildStateSnapshot() });
       return;
     }
 
@@ -688,7 +755,12 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const activeLayer = getActiveLayerInfo();
-      const runtimes = evaluateRuntimeRequirements(library, activeLayer);
+      const runtimes = evaluateRuntimeRequirements(
+        library,
+        activeLayer,
+        config.paths.platform,
+        config.layerOverrides[config.activeLayerId]
+      );
       const targetRt = runtimes.find((r) => r.spec.id === runtimeId)!;
       if (!targetRt.installDir) {
         sendJson(res, 400, {
@@ -709,7 +781,21 @@ const server = http.createServer(async (req, res) => {
       const installed = await fetchAndInstallRuntime(runtimeId, activeLayer, {
         includeCompanionMenu,
       });
-      sendJson(res, 200, { installed, state: buildStateSnapshot() });
+      let protonOverride: ReturnType<typeof ensureWineDllOverride> | undefined;
+      if (runtimeId === "vise" && config.paths.platform === "linux") {
+        const winePrefix = resolveLinuxWinePrefix(
+          activeLayer,
+          config.layerOverrides[config.activeLayerId]
+        );
+        if (winePrefix) {
+          protonOverride = ensureWineDllOverride(winePrefix, "xinput1_4", "native,builtin");
+        }
+      }
+      sendJson(res, 200, {
+        installed,
+        ...(protonOverride ? { protonOverride } : {}),
+        state: buildStateSnapshot(),
+      });
       return;
     }
 
@@ -1211,6 +1297,7 @@ const server = http.createServer(async (req, res) => {
         autoRevertOnExit: config.autoRevertOnExit,
         layerId: config.activeLayerId,
         layerInfo: getActiveLayerInfo(),
+        layerOverride: config.layerOverrides[config.activeLayerId],
         stagingMode: config.stagingMode,
         dryRun,
         waitForExit: false,

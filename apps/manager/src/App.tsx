@@ -51,6 +51,7 @@ export function App() {
   const [restoringBackup, setRestoringBackup] = useState(false);
   const [layerDrafts, setLayerDrafts] = useState<Record<string, LayerOverride>>({});
   const [runtimeBusyId, setRuntimeBusyId] = useState<string | null>(null);
+  const [overrideBusy, setOverrideBusy] = useState(false);
   const [runtimeConflictPrompt, setRuntimeConflictPrompt] = useState<{
     runtime: RuntimeStatus;
     warning: string;
@@ -409,6 +410,30 @@ export function App() {
     }
   };
 
+  const enableViseOverride = async () => {
+    setOverrideBusy(true);
+    try {
+      const res = await fetch("/api/runtimes/vise-override", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast("Proton override not applied", data.error || "Configure WINEPREFIX first", "er");
+        return;
+      }
+      if (data.state) setState(data.state);
+      showToast(
+        "Enabled Wine/Proton xinput1_4 override",
+        data.override?.userRegPath || "Updated prefix user.reg",
+        "ok"
+      );
+    } finally {
+      setOverrideBusy(false);
+    }
+  };
+
   const uninstallRuntime = async (runtimeId: string) => {
     setRuntimeBusyId(runtimeId);
     try {
@@ -526,10 +551,12 @@ export function App() {
               runtimeBusyId={runtimeBusyId}
               runtimeConflictPrompt={runtimeConflictPrompt}
               helperBusyKey={helperBusyKey}
+              overrideBusy={overrideBusy}
               onImportFile={handleLocalImport}
               onToggleMod={toggleMod}
               onRemoveMod={removeMod}
               onInstallRuntime={installRuntime}
+              onEnableViseOverride={enableViseOverride}
               onCancelConflict={() => setRuntimeConflictPrompt(null)}
               onOpenHelperConfirm={(mod, helperName, helperRelPath, helperSha) =>
                 setHelperConfirm({
@@ -582,6 +609,7 @@ export function App() {
               launcherInput={launcherInput}
               layerDrafts={layerDrafts}
               runtimeBusyId={runtimeBusyId}
+              overrideBusy={overrideBusy}
               onChangeLauncherInput={setLauncherInput}
               onSaveLauncherCommand={() =>
                 saveLauncherConfig({ launcherCommand: launcherInput })
@@ -591,6 +619,7 @@ export function App() {
               }
               onInstallRuntime={installRuntime}
               onUninstallRuntime={uninstallRuntime}
+              onEnableViseOverride={enableViseOverride}
               onChangeLayerDraft={(layerId, patch) =>
                 setLayerDrafts((prev) => ({
                   ...prev,

@@ -22,6 +22,14 @@ export interface RuntimeSpec {
   description: string;
 }
 
+export interface ProtonDllOverrideStatus {
+  needed: boolean;
+  configured: boolean;
+  source: "user.reg" | "linux.env" | "env" | "none";
+  winePrefix: string;
+  userRegPath: string;
+}
+
 export interface RuntimeStatus {
   spec: RuntimeSpec;
   installed: boolean;
@@ -31,6 +39,7 @@ export interface RuntimeStatus {
   conflictNotes: string[];
   platformNotes: string[];
   managedByViceDock: boolean;
+  protonOverride?: ProtonDllOverrideStatus;
 }
 
 export interface RuntimeInstallResult {
@@ -107,13 +116,224 @@ function inferModRuntime(mod: LibraryModRecord): RuntimeId | null {
 }
 
 /**
+ * Resolves `user.reg` inside a Wine or Proton prefix (handles both `<pfx>/user.reg` and `<root>/pfx/user.reg`).
+ */
+export function resolveWinePrefixUserRegPath(winePrefix: string): string {
+  const trimmed = winePrefix.trim();
+  if (!trimmed) return "";
+  const direct = path.join(trimmed, "user.reg");
+  if (fs.existsSync(direct)) return direct;
+  const nestedPfx = path.join(trimmed, "pfx", "user.reg");
+  if (fs.existsSync(nestedPfx)) return nestedPfx;
+  return "";
+}
+
+function parseWineDllOverridesFromEnvString(raw: string, dllName: string): boolean {
+  const target = dllName.toLowerCase();
+  for (const part of raw.split(";")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const eqIdx = trimmed.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const namesPart = trimmed.slice(0, eqIdx).toLowerCase();
+    const modePart = trimmed.slice(eqIdx + 1).toLowerCase();
+    if (!modePart.includes("n")) continue;
+    for (const name of namesPart.split(",")) {
+      const cleaned = name.trim().replace(/^\*/, "");
+      if (cleaned === target || cleaned === `${target}.dll`) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function parseWineDllOverrideFromUserReg(userRegText: string, dllName: string): boolean {
+  const sectionMatch = userRegText.match(
+    /^\[Software\\\\Wine\\\\DllOverrides\][^\r\n]*\r?\n([\s\S]*?)(?=^\[|\Z)/m
+  );
+  if (!sectionMatch) return false;
+  const target = dllName.toLowerCase();
+  for (const line of sectionMatch[1].split(/\r?\n/)) {
+    const m = line.match(/^\s*"([^"]+)"\s*=\s*"([^"]*)"/);
+    if (!m) continue;
+    const key = m[1].toLowerCase().replace(/^\*/, "");
+    const val = m[2].toLowerCase();
+    if ((key === target || key === `${target}.dll`) && val.includes("native")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks whether a Wine/Proton DLL override (e.g. `xinput1_4=native,builtin`) is already active
+ * via process env, `linux.env`, or the target prefix's `user.reg`.
+ */
+export function hasWineDllOverride(opts: {
+  winePrefix?: string;
+  dllName?: string;
+  env?: NodeJS.ProcessEnv;
+  homeDir?: string;
+  activeLayer?: ResolvedLayerInfo;
+}): {
+  configured: boolean;
+  source: "user.reg" | "linux.env" | "env" | "none";
+  userRegPath: string;
+} {
+  const dllName = opts.dllName ?? "xinput1_4";
+  const env = opts.env ?? process.env;
+  const homeDir = opts.homeDir ?? os.homedir();
+  const userRegPath = opts.winePrefix ? resolveWinePrefixUserRegPath(opts.winePrefix) : "";
+
+  if (env.WINEDLLOVERRIDES && parseWineDllOverridesFromEnvString(env.WINEDLLOVERRIDES, dllName)) {
+    return { configured: true, source: "env", userRegPath };
+  }
+
+  if (!opts.activeLayer || opts.activeLayer.profile.family === "larp") {
+    const linuxEnvPath = path.join(homeDir, ".config", "larp", "linux.env");
+    if (fs.existsSync(linuxEnvPath)) {
+      try {
+        const text = fs.readFileSync(linuxEnvPath, "utf8");
+        const m = text.match(/^\s*(?:export\s+)?WINEDLLOVERRIDES=["']?([^"'\r\n#]+)["']?/m);
+        if (m?.[1] && parseWineDllOverridesFromEnvString(m[1], dllName)) {
+          return { configured: true, source: "linux.env", userRegPath };
+        }
+      } catch {
+        // Ignore unreadable linux.env
+      }
+    }
+  }
+
+  if (userRegPath && fs.existsSync(userRegPath)) {
+    try {
+      const regText = fs.readFileSync(userRegPath, "utf8");
+      if (parseWineDllOverrideFromUserReg(regText, dllName)) {
+        return { configured: true, source: "user.reg", userRegPath };
+      }
+    } catch {
+      // Ignore unreadable user.reg
+    }
+  }
+
+  return { configured: false, source: "none", userRegPath };
+}
+
+/**
+ * Idempotently adds or updates `"<dllName>"="native,builtin"` inside `[Software\\Wine\\DllOverrides]`
+ * of the target prefix's `user.reg`, equivalent to configuring a DLL override in `winecfg`.
+ */
+export function ensureWineDllOverride(
+  winePrefix: string,
+  dllName = "xinput1_4",
+  mode = "native,builtin"
+): { ok: boolean; changed: boolean; userRegPath: string; error?: string } {
+  const userRegPath = resolveWinePrefixUserRegPath(winePrefix);
+  if (!userRegPath) {
+    return {
+      ok: false,
+      changed: false,
+      userRegPath: "",
+      error:
+        "No Wine/Proton user.reg found. Launch the game once or configure Linux WINEPREFIX in Paths & Runtime.",
+    };
+  }
+
+  const raw = fs.readFileSync(userRegPath, "utf8");
+  if (parseWineDllOverrideFromUserReg(raw, dllName)) {
+    return { ok: true, changed: false, userRegPath };
+  }
+
+  const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+  const entryLine = `"${dllName}"="${mode}"`;
+  const sectionHeaderRe = /^\[Software\\\\Wine\\\\DllOverrides\][^\r\n]*\r?\n/m;
+  const headerMatch = sectionHeaderRe.exec(raw);
+
+  let updated: string;
+  if (headerMatch) {
+    const sectionBodyStart = headerMatch.index + headerMatch[0].length;
+    const afterStart = raw.slice(sectionBodyStart);
+    const nextSectionMatch = /^\[/m.exec(afterStart);
+    const sectionEnd = nextSectionMatch
+      ? sectionBodyStart + nextSectionMatch.index
+      : raw.length;
+    const body = raw.slice(sectionBodyStart, sectionEnd);
+
+    const keyRe = new RegExp(`^\\s*"\\*?${dllName}"\\s*=.*$`, "mi");
+    let newBody: string;
+    if (keyRe.test(body)) {
+      newBody = body.replace(keyRe, entryLine);
+    } else {
+      const trimmedBody = body.replace(/[\r\n]+$/, "");
+      newBody =
+        (trimmedBody ? `${trimmedBody}${eol}${entryLine}` : entryLine) +
+        (nextSectionMatch ? `${eol}${eol}` : eol);
+    }
+    updated = raw.slice(0, sectionBodyStart) + newBody + raw.slice(sectionEnd);
+  } else {
+    const trimmedRaw = raw.replace(/[\r\n]+$/, "");
+    const epochSec = Math.floor(Date.now() / 1000);
+    updated =
+      `${trimmedRaw}${eol}${eol}` +
+      `[Software\\\\Wine\\\\DllOverrides] ${epochSec}${eol}` +
+      `${entryLine}${eol}`;
+  }
+
+  const tmp = `${userRegPath}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, updated, "utf8");
+  fs.renameSync(tmp, userRegPath);
+  return { ok: true, changed: true, userRegPath };
+}
+
+/**
+ * Removes an override key added inside `[Software\\Wine\\DllOverrides]` of `user.reg`.
+ */
+export function removeWineDllOverride(
+  winePrefix: string,
+  dllName = "xinput1_4"
+): { removed: boolean; userRegPath: string } {
+  const userRegPath = resolveWinePrefixUserRegPath(winePrefix);
+  if (!userRegPath) return { removed: false, userRegPath: "" };
+
+  const raw = fs.readFileSync(userRegPath, "utf8");
+  const sectionHeaderRe = /^\[Software\\\\Wine\\\\DllOverrides\][^\r\n]*\r?\n/m;
+  const headerMatch = sectionHeaderRe.exec(raw);
+  if (!headerMatch) return { removed: false, userRegPath };
+
+  const sectionBodyStart = headerMatch.index + headerMatch[0].length;
+  const afterStart = raw.slice(sectionBodyStart);
+  const nextSectionMatch = /^\[/m.exec(afterStart);
+  const sectionEnd = nextSectionMatch
+    ? sectionBodyStart + nextSectionMatch.index
+    : raw.length;
+  const body = raw.slice(sectionBodyStart, sectionEnd);
+
+  const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+  const lineRe = new RegExp(`^\\s*"\\*?${dllName}"\\s*=.*(?:\\r?\\n|$)`, "gmi");
+  const newBody = body.replace(lineRe, "");
+  if (newBody === body) return { removed: false, userRegPath };
+
+  const normalizedBody = newBody.trimEnd()
+    ? `${newBody.trimEnd()}${nextSectionMatch ? `${eol}${eol}` : eol}`
+    : "";
+  const updated = raw.slice(0, sectionBodyStart) + normalizedBody + raw.slice(sectionEnd);
+  const tmp = `${userRegPath}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, updated, "utf8");
+  fs.renameSync(tmp, userRegPath);
+  return { removed: true, userRegPath };
+}
+
+/**
  * Computes live install state, requirement links from enabled mods, and potential
  * multi-hook conflicts for ScriptHook VI, ViceHook, and VISE.
  */
 export function evaluateRuntimeRequirements(
   library: LibraryModRecord[],
   activeLayer: ResolvedLayerInfo,
-  platform: string = process.platform
+  platform: string = process.platform,
+  layerOverride?: LayerOverride,
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir: string = os.homedir()
 ): RuntimeStatus[] {
   const enabledMods = library.filter((m) => m.enabled);
 
@@ -131,6 +351,8 @@ export function evaluateRuntimeRequirements(
 
     const conflictNotes: string[] = [];
     const platformNotes: string[] = [];
+    let protonOverride: ProtonDllOverrideStatus | undefined;
+
     if (spec.id === "vise") {
       if (activeLayer.hasShviCore) {
         conflictNotes.push(
@@ -148,9 +370,31 @@ export function evaluateRuntimeRequirements(
         );
       }
       if (platform === "linux") {
-        platformNotes.push(
-          'Linux/Proton note: VISE loads via an xinput1_4.dll proxy. Configure WINEDLLOVERRIDES="xinput1_4=n,b" in your own launcher/Proton config if needed (Play \'n\' Mod invokes your launcher directly without modifying its environment). Some Windows-only VISE plugins (such as WinRT OCR) may still have limited support on Linux.'
-        );
+        const winePrefix = resolveLinuxWinePrefix(activeLayer, layerOverride, env, homeDir);
+        const overrideState = hasWineDllOverride({
+          winePrefix,
+          dllName: "xinput1_4",
+          env,
+          homeDir,
+          activeLayer,
+        });
+        const needed = installed || requiredMods.length > 0;
+        protonOverride = {
+          needed,
+          configured: overrideState.configured,
+          source: overrideState.source,
+          winePrefix,
+          userRegPath: overrideState.userRegPath,
+        };
+        if (overrideState.configured) {
+          platformNotes.push(
+            `Linux/Proton: xinput1_4=native,builtin proxy override is active via ${overrideState.source} (Play 'n' Mod invokes your launcher directly without modifying its environment). Some Windows-only VISE plugins (such as WinRT OCR) still require Windows.`
+          );
+        } else {
+          platformNotes.push(
+            'Linux/Proton: VISE loads via an xinput1_4.dll proxy. Play \'n\' Mod can enable "xinput1_4"="native,builtin" in your Wine/Proton prefix user.reg automatically without modifying its environment.'
+          );
+        }
       }
     } else if (spec.id === "scripthook-vi" && activeLayer.hasViseCore) {
       conflictNotes.push(
@@ -167,6 +411,7 @@ export function evaluateRuntimeRequirements(
       conflictNotes,
       platformNotes,
       managedByViceDock,
+      ...(protonOverride ? { protonOverride } : {}),
     };
   });
 }

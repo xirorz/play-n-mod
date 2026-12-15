@@ -27,10 +27,12 @@ export function MyModsView({
   runtimeBusyId,
   runtimeConflictPrompt,
   helperBusyKey,
+  overrideBusy,
   onImportFile,
   onToggleMod,
   onRemoveMod,
   onInstallRuntime,
+  onEnableViseOverride,
   onCancelConflict,
   onOpenHelperConfirm,
   onInspectPe,
@@ -39,10 +41,12 @@ export function MyModsView({
   runtimeBusyId: string | null;
   runtimeConflictPrompt: { runtime: RuntimeStatus; warning: string } | null;
   helperBusyKey: string | null;
+  overrideBusy: boolean;
   onImportFile: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onToggleMod: (modId: string, enabled: boolean) => void;
   onRemoveMod: (modId: string) => void;
   onInstallRuntime: (runtimeId: string, force?: boolean) => void;
+  onEnableViseOverride: () => void;
   onCancelConflict: () => void;
   onOpenHelperConfirm: (mod: LibraryModRecord, helperName: string, helperRelPath: string, helperSha: string) => void;
   onInspectPe: (mod: InstalledGameMod) => void;
@@ -52,6 +56,14 @@ export function MyModsView({
   const missingRuntimes = (state.runtimes ?? []).filter(
     (r) => !r.installed && r.requiredByModIds.length > 0
   );
+  const viseRuntime = (state.runtimes ?? []).find((r) => r.spec.id === "vise");
+  const needsViseOverrideBanner =
+    state.paths.platform === "linux" &&
+    Boolean(viseRuntime?.installed) &&
+    (viseRuntime?.requiredByModIds.length ?? 0) > 0 &&
+    viseRuntime?.protonOverride?.configured === false;
+  const viseOverrideActive =
+    state.paths.platform === "linux" && viseRuntime?.protonOverride?.configured === true;
 
   const renderLoaderLabel = (loader?: string) => {
     if (loader === "vise") return "VISE";
@@ -147,6 +159,41 @@ export function MyModsView({
           </div>
         ))}
 
+        {/* Linux VISE Proton DLL Override Banner */}
+        {needsViseOverrideBanner && (
+          <div className="rounded-[12px] bg-[#11141D] border border-[#F5B544]/45 p-4 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3 min-w-0 flex-1">
+              <AlertTriangle
+                className="w-5 h-5 text-[#F5B544] shrink-0 mt-0.5"
+                strokeWidth={1.75}
+              />
+              <div className="space-y-1 min-w-0">
+                <div className="text-[0.9375rem] font-semibold text-[#E8EAF2]">
+                  VISE needs the Wine/Proton <code className="font-mono">xinput1_4</code> override on Linux
+                </div>
+                <div className="text-[0.8125rem] text-[#9AA1B8] leading-snug">
+                  Proton ignores VISE&apos;s <code className="font-mono text-[#E8EAF2]">xinput1_4.dll</code> proxy until{" "}
+                  <code className="font-mono text-[#E8EAF2]">&quot;xinput1_4&quot;=&quot;native,builtin&quot;</code> is enabled in your prefix{" "}
+                  <code className="font-mono text-[#E8EAF2]">user.reg</code> (also applied automatically on launch).
+                  {!viseRuntime?.protonOverride?.userRegPath && (
+                    <span className="text-[#F5B544]">
+                      {" "}Set Linux WINEPREFIX in Paths &amp; Runtime or launch the game once first.
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={overrideBusy || !viseRuntime?.protonOverride?.userRegPath}
+              onClick={onEnableViseOverride}
+              className="h-9 px-4 rounded-[8px] bg-[#F5B544] hover:brightness-110 disabled:opacity-45 text-[#0A0C12] text-[0.8125rem] font-semibold cursor-pointer shrink-0"
+            >
+              {overrideBusy ? "Applying…" : "Enable Proton Override"}
+            </button>
+          </div>
+        )}
+
         {/* Hook Conflict Banner */}
         {runtimeConflictPrompt && (
           <div className="rounded-[12px] bg-[#11141D] border border-[#F5B544]/45 p-4 flex flex-wrap items-center justify-between gap-4">
@@ -204,8 +251,12 @@ export function MyModsView({
               const isExpanded = Boolean(expandedModFiles[mod.manifest.id]);
               const hasManyFiles = mod.manifest.files.length > 1;
               const isRejected = mod.verdict === "REJECT";
-              const linuxNotes =
+              const rawLinuxNotes =
                 state.paths.platform === "linux" ? mod.linuxNotes ?? [] : [];
+              const linuxNotes =
+                mod.manifest.loader === "vise" && viseOverrideActive
+                  ? rawLinuxNotes.filter((n) => !n.includes("ensure your launcher/Proton setup enables"))
+                  : rawLinuxNotes;
               const excludedHelpers = mod.manifest.excludedHelpers ?? [];
               const helperTools = mod.manifest.helperTools ?? [];
               const isWindowsOnly =
@@ -247,8 +298,11 @@ export function MyModsView({
                           <Pill tone={verdictTone(mod.verdict)}>{mod.verdict}</Pill>
                           <Pill tone="neutral">{renderLoaderLabel(mod.manifest.loader)}</Pill>
                           {isWindowsOnly && <Pill tone="wa">Windows Only</Pill>}
-                          {!isWindowsOnly && linuxNotes.length > 0 && (
+                          {!isWindowsOnly && rawLinuxNotes.length > 0 && (
                             <Pill tone="in">Linux: Proton Proxy</Pill>
+                          )}
+                          {!isWindowsOnly && mod.manifest.loader === "vise" && viseOverrideActive && (
+                            <Pill tone="ok">Proton Override Active</Pill>
                           )}
                           {mod.manifest.category === "core" && (
                             <Pill tone="ok">Core Protected</Pill>

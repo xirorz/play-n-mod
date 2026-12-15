@@ -8,11 +8,13 @@ export function PathsRuntimeView({
   launcherInput,
   layerDrafts,
   runtimeBusyId,
+  overrideBusy,
   onChangeLauncherInput,
   onSaveLauncherCommand,
   onToggleAutoRevert,
   onInstallRuntime,
   onUninstallRuntime,
+  onEnableViseOverride,
   onChangeLayerDraft,
   onSelectLayer,
   onSaveLayerOverrides,
@@ -21,11 +23,13 @@ export function PathsRuntimeView({
   launcherInput: string;
   layerDrafts: Record<string, LayerOverride>;
   runtimeBusyId: string | null;
+  overrideBusy: boolean;
   onChangeLauncherInput: (val: string) => void;
   onSaveLauncherCommand: () => void;
   onToggleAutoRevert: (enabled: boolean) => void;
   onInstallRuntime: (runtimeId: string, force?: boolean) => void;
   onUninstallRuntime: (runtimeId: string) => void;
+  onEnableViseOverride: () => void;
   onChangeLayerDraft: (layerId: string, patch: Partial<LayerOverride>) => void;
   onSelectLayer: (layerId: string) => void;
   onSaveLayerOverrides: () => void;
@@ -109,9 +113,25 @@ export function PathsRuntimeView({
                   </div>
 
                   {rt.requiredByModNames.length > 0 && (
-                    <div>
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <Pill tone="pk" className="whitespace-normal text-left">
                         Needed by {rt.requiredByModNames.join(", ")}
+                      </Pill>
+                      {rt.protonOverride && (
+                        <Pill tone={rt.protonOverride.configured ? "ok" : "wa"}>
+                          {rt.protonOverride.configured
+                            ? "Proton Override Active"
+                            : "Override Needed"}
+                        </Pill>
+                      )}
+                    </div>
+                  )}
+                  {rt.requiredByModNames.length === 0 && rt.protonOverride && rt.installed && (
+                    <div>
+                      <Pill tone={rt.protonOverride.configured ? "ok" : "wa"}>
+                        {rt.protonOverride.configured
+                          ? "Proton Override Active"
+                          : "Override Needed"}
                       </Pill>
                     </div>
                   )}
@@ -164,6 +184,19 @@ export function PathsRuntimeView({
                       Uninstall
                     </button>
                   )}
+
+                  {rt.protonOverride &&
+                    rt.installed &&
+                    !rt.protonOverride.configured && (
+                      <button
+                        type="button"
+                        disabled={overrideBusy || !rt.protonOverride.userRegPath}
+                        onClick={onEnableViseOverride}
+                        className="h-9 px-3 rounded-[8px] bg-[#F5B544] hover:brightness-110 disabled:opacity-45 text-[0.8125rem] font-semibold text-[#0A0C12] cursor-pointer"
+                      >
+                        {overrideBusy ? "Applying…" : "Enable Override"}
+                      </button>
+                    )}
 
                   <button
                     type="button"
