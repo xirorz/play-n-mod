@@ -236,7 +236,6 @@ jobs:
               "- Verify downloads with `SHA256SUMS-windows.txt` / `SHA256SUMS-linux.txt`.",
               "",
               "> Tested primarily on **Linux** (Proton) with feedback welcome from **Windows** users.",
-              "> Enjoying Play 'n' Mod? [Support on Ko-fi](https://ko-fi.com/xirorz)",
           ])
 
           pathlib.Path("release-notes.md").write_text(f"{notes}\n\n{footer}\n", encoding="utf-8")
