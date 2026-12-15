@@ -1,7 +1,7 @@
 import React from "react";
 import { ExternalLink } from "lucide-react";
 import { LayerOverride, ManagerState } from "../types";
-import { Checkbox, Pill, normalizeDisplayPath } from "./ui";
+import { Checkbox, Pill, normalizeDisplayPath, openExternalUrl } from "./ui";
 
 export function PathsRuntimeView({
   state,
@@ -168,6 +168,7 @@ export function PathsRuntimeView({
                     href={rt.spec.repoUrl}
                     target="_blank"
                     rel="noreferrer"
+                    onClick={(e) => openExternalUrl(e, rt.spec.repoUrl)}
                     className="h-9 px-3 rounded-[8px] bg-[#11141D] hover:bg-[#1E2332] border border-[#353C52] text-[0.8125rem] font-medium text-[#E8EAF2] inline-flex items-center gap-1"
                   >
                     GitHub

@@ -1195,6 +1195,36 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === "POST" && p === "/api/open-url") {
+      const body = await readJsonBody(req);
+      const rawUrl = typeof body.url === "string" ? body.url.trim() : "";
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl);
+      } catch {
+        sendJson(res, 400, { error: "Only https:// URLs are allowed." });
+        return;
+      }
+      if (parsed.protocol !== "https:") {
+        sendJson(res, 400, { error: "Only https:// URLs are allowed." });
+        return;
+      }
+      const opener =
+        process.platform === "win32"
+          ? "explorer"
+          : process.platform === "darwin"
+          ? "open"
+          : "xdg-open";
+      const child = spawn(opener, [parsed.href], {
+        shell: false,
+        detached: true,
+        stdio: "ignore",
+      });
+      child.unref();
+      sendJson(res, 200, { ok: true, url: parsed.href });
+      return;
+    }
+
     if (req.method === "GET" && p === "/api/crashes") {
       sendJson(res, 200, { crashes: parseCrashReports(config.paths.crashesDir) });
       return;

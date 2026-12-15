@@ -216,3 +216,19 @@ export function normalizeDisplayPath(p: string, platform?: string): string {
   }
   return p;
 }
+
+export function openExternalUrl(
+  e: React.MouseEvent<HTMLAnchorElement>,
+  url: string
+): void {
+  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    e.preventDefault();
+    fetch("/api/open-url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    }).catch(() => {
+      window.open(url, "_blank", "noopener,noreferrer");
+    });
+  }
+}

@@ -3,13 +3,15 @@ import {
   Archive,
   Box,
   Bug,
+  ExternalLink,
+  Heart,
   Layers,
   Minus,
   Plus,
   SlidersHorizontal,
 } from "lucide-react";
 import { ManagerState } from "../types";
-import { NavTab, ViceDockMark, normalizeDisplayPath } from "./ui";
+import { NavTab, ViceDockMark, normalizeDisplayPath, openExternalUrl } from "./ui";
 
 const SCALE_STEPS = [90, 100, 110, 120, 130, 140] as const;
 
@@ -250,6 +252,20 @@ export function Sidebar({
             </button>
           </div>
         </div>
+        <a
+          href="https://ko-fi.com/xirorz"
+          target="_blank"
+          rel="noreferrer"
+          onClick={(e) => openExternalUrl(e, "https://ko-fi.com/xirorz")}
+          className="w-full h-9 px-3 rounded-[8px] bg-[#171B27] hover:bg-[#1E2332] border border-[#353C52] hover:border-[#FF4F9A]/60 text-xs font-medium text-[#E8EAF2] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+          title="Support Play 'n' Mod on Ko-fi"
+        >
+          <span className="inline-flex items-center gap-2 min-w-0">
+            <Heart className="w-3.5 h-3.5 text-[#FF4F9A] shrink-0" strokeWidth={2} />
+            <span className="truncate">Support on Ko-fi</span>
+          </span>
+          <ExternalLink className="w-3.5 h-3.5 text-[#7F869E] shrink-0" strokeWidth={1.75} />
+        </a>
         <div className="text-xs text-[#7F869E] font-mono">
           Build 1794606036 · ABI 1.10
         </div>

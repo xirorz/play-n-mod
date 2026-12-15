@@ -200,14 +200,52 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
 
+      - name: Extract release notes from CHANGELOG.md
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, re, pathlib
+
+          tag = os.environ["RELEASE_TAG"].strip()
+          changelog_path = pathlib.Path("CHANGELOG.md")
+          notes = f"Release {tag} of Play 'n' Mod."
+
+          if changelog_path.exists():
+              text = changelog_path.read_text(encoding="utf-8")
+              pattern = rf"(?ms)^##\s+{re.escape(tag)}\b[^\n]*\n(.*?)(?=^##\s+|\Z)"
+              match = re.search(pattern, text)
+              if match and match.group(1).strip():
+                  notes = match.group(1).strip()
+
+          footer = "\n".join([
+              "---",
+              "",
+              "### Downloads & Checksums",
+              "- **Windows (x64):** `*_x64-setup.exe` (NSIS installer) or `*-windows-x64-portable.zip` (portable)",
+              "- **Linux (x64):** `*_amd64.AppImage`, `*_amd64.deb`, or `*-linux-x64-portable.tar.gz`",
+              "- Verify downloads with `SHA256SUMS-windows.txt` / `SHA256SUMS-linux.txt`.",
+              "",
+              "> Tested primarily on **Linux** (Proton) with feedback welcome from **Windows** users.",
+              "> Enjoying Play 'n' Mod? [Support on Ko-fi](https://ko-fi.com/xirorz)",
+          ])
+
+          pathlib.Path("release-notes.md").write_text(f"{notes}\n\n{footer}\n", encoding="utf-8")
+          PY
+
       - name: Create GitHub Release & upload assets
         uses: softprops/action-gh-release@v2
         with:
+          name: Play 'n' Mod ${{ github.ref_name }}
+          body_path: release-notes.md
           generate_release_notes: true
           files: artifacts/*
