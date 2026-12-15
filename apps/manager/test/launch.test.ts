@@ -37,18 +37,19 @@ describe("ViceDock launch lifecycle (isolated tmpdir)", () => {
     fs.writeFileSync(path.join(modDir, "test-hud.cfg"), "hud_scale=1.0\n");
 
     const stagedTarget = path.join(gameDir, "shvi", "plugins", "test-hud.cfg");
-    const scriptPath = path.join(tmpRoot, "dummy-launch.sh");
+    const seenOut = path.join(tmpRoot, "seen-while-running.txt");
+    const scriptPath = path.join(tmpRoot, "dummy-launch.mjs");
     fs.writeFileSync(
       scriptPath,
       [
-        "#!/bin/sh",
-        `test -f "${stagedTarget}" || exit 2`,
-        `cat "${stagedTarget}" > "${path.join(tmpRoot, "seen-while-running.txt")}"`,
-        "exit 0",
-        "",
-      ].join("\n"),
-      { mode: 0o755 }
+        'import fs from "node:fs";',
+        `const target = ${JSON.stringify(stagedTarget)};`,
+        `const out = ${JSON.stringify(seenOut)};`,
+        "if (!fs.existsSync(target)) process.exit(2);",
+        "fs.writeFileSync(out, fs.readFileSync(target));",
+      ].join("\n")
     );
+    const launcherCommand = `"${process.execPath}" "${scriptPath}"`;
 
     const paths: ViceDockPaths = {
       platform: "linux",
@@ -92,7 +93,7 @@ describe("ViceDock launch lifecycle (isolated tmpdir)", () => {
     const dryRes = await executeLaunchLifecycle({
       library,
       paths,
-      launcherCommand: scriptPath,
+      launcherCommand,
       autoRevertOnExit: true,
       dryRun: true,
       waitForExit: true,
@@ -108,7 +109,7 @@ describe("ViceDock launch lifecycle (isolated tmpdir)", () => {
     const launchRes = await executeLaunchLifecycle({
       library,
       paths,
-      launcherCommand: scriptPath,
+      launcherCommand,
       autoRevertOnExit: true,
       dryRun: false,
       waitForExit: true,
@@ -146,18 +147,16 @@ describe("ViceDock launch lifecycle (isolated tmpdir)", () => {
 
     const envOutFile = path.join(base, "captured-winedlloverrides.txt");
     const argsOutFile = path.join(base, "captured-args.txt");
-    const launchScript = path.join(base, "check-direct.sh");
+    const launchScript = path.join(base, "check-direct.mjs");
     fs.writeFileSync(
       launchScript,
       [
-        "#!/bin/sh",
-        `printf '%s' "\${WINEDLLOVERRIDES:-}" > "${envOutFile}"`,
-        `printf '%s' "$#" > "${argsOutFile}"`,
-        "exit 0",
-        "",
-      ].join("\n"),
-      { mode: 0o755 }
+        'import fs from "node:fs";',
+        `fs.writeFileSync(${JSON.stringify(envOutFile)}, process.env.WINEDLLOVERRIDES ?? "");`,
+        `fs.writeFileSync(${JSON.stringify(argsOutFile)}, String(process.argv.slice(2).length));`,
+      ].join("\n")
     );
+    const launcherCommand = `"${process.execPath}" "${launchScript}"`;
 
     const paths: ViceDockPaths = {
       platform: "linux",
@@ -199,7 +198,7 @@ describe("ViceDock launch lifecycle (isolated tmpdir)", () => {
     const dryRes = await executeLaunchLifecycle({
       library: [viseMod],
       paths,
-      launcherCommand: launchScript,
+      launcherCommand,
       autoRevertOnExit: true,
       dryRun: true,
       waitForExit: true,
@@ -212,7 +211,7 @@ describe("ViceDock launch lifecycle (isolated tmpdir)", () => {
     const launchRes = await executeLaunchLifecycle({
       library: [viseMod],
       paths,
-      launcherCommand: launchScript,
+      launcherCommand,
       autoRevertOnExit: true,
       dryRun: false,
       waitForExit: true,

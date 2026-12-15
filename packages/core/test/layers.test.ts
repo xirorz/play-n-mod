@@ -147,11 +147,19 @@ describe("@vicedock/core multi-layer registry", () => {
     expect(byId.vodka.modsDir).toBe(path.join(fakeWinLocalAppData, "VODKA", "mods"));
 
     // 3. Pointing to a launcher executable, runner root folder, or direct mods folder resolves accurately
-    expect(resolveUserProvidedLayerPath("/opt/my-larp/bin/larp.exe")).toBe("/opt/my-larp/mods");
-    expect(resolveUserProvidedLayerPath("/opt/my-larp/linux/launch-desktop.sh")).toBe("/opt/my-larp/mods");
-    expect(resolveUserProvidedLayerPath("/opt/my-vodka/vodka.exe")).toBe("/opt/my-vodka/mods");
+    expect(resolveUserProvidedLayerPath("/opt/my-larp/bin/larp.exe")).toBe(
+      path.resolve("/opt/my-larp/mods")
+    );
+    expect(resolveUserProvidedLayerPath("/opt/my-larp/linux/launch-desktop.sh")).toBe(
+      path.resolve("/opt/my-larp/mods")
+    );
+    expect(resolveUserProvidedLayerPath("/opt/my-vodka/vodka.exe")).toBe(
+      path.resolve("/opt/my-vodka/mods")
+    );
     expect(resolveUserProvidedLayerPath("C:\\Games\\larp\\bin\\larp.exe")).toBe("C:\\Games\\larp\\mods");
-    expect(resolveUserProvidedLayerPath("/opt/custom/mods")).toBe("/opt/custom/mods");
+    expect(resolveUserProvidedLayerPath("/opt/custom/mods")).toBe(
+      path.resolve("/opt/custom/mods")
+    );
 
     const runnerRoot = path.join(tmpRoot, "runner-dir-marker");
     fs.mkdirSync(path.join(runnerRoot, "bin"), { recursive: true });
