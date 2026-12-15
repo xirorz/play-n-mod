@@ -1,0 +1,26 @@
+# Dependencies & package caches
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+dist-server/
+packages/*/dist/
+apps/*/dist/
+apps/*/dist-server/
+
+# Rust / Tauri build artifacts & CI staged resources
+apps/manager/src-tauri/target/
+apps/manager/src-tauri/gen/
+apps/manager/src-tauri/resources/
+
+# Local test/runtime data & logs
+data/
+*.log
+*.tmp-*
+.env
+.env.*
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db

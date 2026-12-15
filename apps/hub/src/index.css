@@ -1,0 +1,22 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    background-color: #090A10;
+    background-image:
+      radial-gradient(ellipse 80% 50% at 15% -10%, rgba(255, 59, 127, 0.14), transparent),
+      radial-gradient(ellipse 70% 45% at 85% 0%, rgba(34, 211, 238, 0.12), transparent);
+    min-height: 100vh;
+  }
+}
+
+.vice-glass {
+  background: rgba(17, 20, 32, 0.72);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.vice-glass-hover:hover {
+  border-color: rgba(255, 59, 127, 0.4);
+  box-shadow: 0 0 28px rgba(255, 59, 127, 0.08);
+}

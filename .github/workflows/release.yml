@@ -1,0 +1,211 @@
+name: Release (Windows & Linux)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release label for manual dispatch (e.g. 0.1.0)"
+        required: false
+        default: "0.1.0-manual"
+
+permissions:
+  contents: write
+
+env:
+  NODE_RUNTIME_VERSION: "v22.14.0"
+
+jobs:
+  build-windows:
+    name: Build Windows x64 (Installer + Portable)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies & build frontend/server
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm typecheck
+          pnpm test
+
+      - name: Download & verify Node.js Windows runtime + stage standalone resources
+        shell: pwsh
+        run: |
+          $ver = $env:NODE_RUNTIME_VERSION
+          $archive = "node-$ver-win-x64.zip"
+          $baseUrl = "https://nodejs.org/dist/$ver"
+          Invoke-WebRequest -Uri "$baseUrl/SHASUMS256.txt" -OutFile "SHASUMS256.txt"
+          Invoke-WebRequest -Uri "$baseUrl/$archive" -OutFile $archive
+
+          $expectedLine = Get-Content "SHASUMS256.txt" | Where-Object { $_ -match "\s+$archive$" } | Select-Object -First 1
+          if (-not $expectedLine) { throw "Could not find checksum for $archive in SHASUMS256.txt" }
+          $expectedHash = ($expectedLine -split '\s+')[0].ToLower()
+          $actualHash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLower()
+          if ($expectedHash -ne $actualHash) {
+            throw "SHA-256 mismatch for $archive ($actualHash != $expectedHash)"
+          }
+
+          Expand-Archive -Path $archive -DestinationPath "node-extract" -Force
+          $resDir = "apps/manager/src-tauri/resources"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $resDir
+          New-Item -ItemType Directory -Force -Path "$resDir/runtime" | Out-Null
+          Copy-Item "node-extract/node-$ver-win-x64/node.exe" "$resDir/runtime/node.exe"
+          Copy-Item "apps/manager/dist-server/server.mjs" "$resDir/server.mjs"
+          Copy-Item -Recurse "apps/manager/dist" "$resDir/dist"
+
+      - name: Build Tauri NSIS installer (Windows)
+        working-directory: apps/manager
+        run: pnpm dlx @tauri-apps/cli@2 build --config src-tauri/tauri.release.conf.json --bundles nsis
+
+      - name: Package portable ZIP & checksums
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v${{ github.event.inputs.version }}" }
+          New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
+
+          Get-ChildItem "apps/manager/src-tauri/target/release/bundle/nsis/*.exe" | Copy-Item -Destination "release-out/"
+
+          $portableDir = "portable-win/Play-n-Mod-$tag-windows-x64"
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+          Copy-Item "apps/manager/src-tauri/target/release/play-n-mod.exe" "$portableDir/play-n-mod.exe"
+          Copy-Item -Recurse "apps/manager/src-tauri/resources" "$portableDir/resources"
+          Copy-Item "README.md" "$portableDir/README.md"
+          Copy-Item "LICENSE" "$portableDir/LICENSE"
+          Compress-Archive -Path $portableDir -DestinationPath "release-out/Play-n-Mod-$tag-windows-x64-portable.zip" -Force
+
+          Get-ChildItem "release-out/*" | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          } | Out-File -Encoding ascii "release-out/SHA256SUMS-windows.txt"
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: release-out/*
+
+  build-linux:
+    name: Build Linux x64 (AppImage + deb + Portable)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Tauri Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            file
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies & build frontend/server
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm typecheck
+          pnpm test
+
+      - name: Download & verify Node.js Linux runtime + stage standalone resources
+        run: |
+          set -e
+          VER="${NODE_RUNTIME_VERSION}"
+          ARCHIVE="node-${VER}-linux-x64.tar.xz"
+          BASE_URL="https://nodejs.org/dist/${VER}"
+          curl -fsSLO "${BASE_URL}/SHASUMS256.txt"
+          curl -fsSLO "${BASE_URL}/${ARCHIVE}"
+          grep "  ${ARCHIVE}\$" SHASUMS256.txt | sha256sum -c -
+
+          mkdir -p node-extract
+          tar -xf "${ARCHIVE}" -C node-extract
+
+          RES_DIR="apps/manager/src-tauri/resources"
+          rm -rf "${RES_DIR}"
+          mkdir -p "${RES_DIR}/runtime"
+          cp "node-extract/node-${VER}-linux-x64/bin/node" "${RES_DIR}/runtime/node"
+          chmod +x "${RES_DIR}/runtime/node"
+          cp "apps/manager/dist-server/server.mjs" "${RES_DIR}/server.mjs"
+          cp -r "apps/manager/dist" "${RES_DIR}/dist"
+
+      - name: Build Tauri Linux bundles (.deb + .AppImage)
+        working-directory: apps/manager
+        run: pnpm dlx @tauri-apps/cli@2 build --config src-tauri/tauri.release.conf.json --bundles deb,appimage
+
+      - name: Package portable tar.gz & checksums
+        run: |
+          set -e
+          TAG="${GITHUB_REF_NAME:-v${{ github.event.inputs.version }}}"
+          mkdir -p release-out
+
+          find apps/manager/src-tauri/target/release/bundle/deb -name "*.deb" -exec cp {} release-out/ \;
+          find apps/manager/src-tauri/target/release/bundle/appimage -name "*.AppImage" -exec cp {} release-out/ \;
+
+          PORTABLE_NAME="Play-n-Mod-${TAG}-linux-x64"
+          mkdir -p "portable-linux/${PORTABLE_NAME}"
+          cp "apps/manager/src-tauri/target/release/play-n-mod" "portable-linux/${PORTABLE_NAME}/play-n-mod"
+          chmod +x "portable-linux/${PORTABLE_NAME}/play-n-mod"
+          cp -r "apps/manager/src-tauri/resources" "portable-linux/${PORTABLE_NAME}/resources"
+          cp "README.md" "portable-linux/${PORTABLE_NAME}/README.md"
+          cp "LICENSE" "portable-linux/${PORTABLE_NAME}/LICENSE"
+          tar -czf "release-out/${PORTABLE_NAME}-portable.tar.gz" -C portable-linux "${PORTABLE_NAME}"
+
+          (cd release-out && sha256sum * > SHA256SUMS-linux.txt)
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: release-out/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create GitHub Release & upload assets
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: artifacts/*

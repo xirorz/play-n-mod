@@ -1,0 +1,21 @@
+{
+  "name": "vicedock-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Play 'n' Mod — Cross-platform local mod manager and direct launcher.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "pnpm -r --stream build",
+    "test": "pnpm -r --stream test",
+    "typecheck": "pnpm -r --stream typecheck",
+    "start:hub": "pnpm --filter @vicedock/hub start",
+    "start:manager": "pnpm --filter @vicedock/manager start"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}

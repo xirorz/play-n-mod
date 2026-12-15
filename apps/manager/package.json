@@ -1,0 +1,30 @@
+{
+  "name": "@vicedock/manager",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev:server": "tsx server/index.ts",
+    "dev:ui": "vite --port 5175",
+    "build:server": "esbuild server/index.ts --bundle --platform=node --format=esm --outfile=dist-server/server.mjs",
+    "build": "vite build && pnpm run build:server && tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run --passWithNoTests",
+    "start": "tsx server/index.ts"
+  },
+  "dependencies": {
+    "@tailwindcss/vite": "^4.1.0",
+    "@vicedock/core": "workspace:*",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tailwindcss": "^4.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.0",
+    "esbuild": "^0.25.12",
+    "vite": "^6.2.0"
+  }
+}
