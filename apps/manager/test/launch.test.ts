@@ -8,7 +8,7 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vicedock-launch-test-"));
 process.env.VICEDOCK_NO_LISTEN = "1";
 process.env.VICEDOCK_DATA_DIR = path.join(tmpRoot, "appdata");
 
-const { executeLaunchLifecycle } = await import("../server/index.js");
+const { executeLaunchLifecycle, buildCleanChildEnv } = await import("../server/index.js");
 
 afterAll(() => {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -219,5 +219,38 @@ describe("ViceDock launch lifecycle (isolated tmpdir)", () => {
     expect(launchRes.exitCode).toBe(0);
     expect(fs.readFileSync(envOutFile, "utf8")).toBe("");
     expect(fs.readFileSync(argsOutFile, "utf8")).toBe("0");
+  });
+
+  it("strips AppImage /tmp/.mount_* poison variables while keeping host environment intact", () => {
+    const mount = "/tmp/.mount_Play.nFake123";
+    const poisoned: NodeJS.ProcessEnv = {
+      HOME: "/home/tester",
+      PROTONPATH: "/opt/proton",
+      APPDIR: mount,
+      APPIMAGE: "/home/tester/Downloads/Play.n.Mod.AppImage",
+      OWD: "/home/tester",
+      PYTHONDONTWRITEBYTECODE: "1",
+      PYTHONHOME: `${mount}/usr/`,
+      PYTHONPATH: `${mount}/usr/share/pyshared/:`,
+      GTK_PATH: `${mount}//usr/lib/gtk-3.0`,
+      QT_PLUGIN_PATH: `${mount}/usr/lib/qt5/plugins/`,
+      LD_LIBRARY_PATH: `${mount}/usr/lib/${path.delimiter}/opt/custom/lib`,
+      PATH: `${mount}/usr/bin/${path.delimiter}/usr/local/bin${path.delimiter}/usr/bin`,
+      XDG_DATA_DIRS: `${mount}/usr/share/${path.delimiter}/usr/share`,
+    };
+
+    const cleaned = buildCleanChildEnv(poisoned);
+    expect(cleaned.HOME).toBe("/home/tester");
+    expect(cleaned.PROTONPATH).toBe("/opt/proton");
+    expect(cleaned.APPDIR).toBeUndefined();
+    expect(cleaned.APPIMAGE).toBeUndefined();
+    expect(cleaned.PYTHONHOME).toBeUndefined();
+    expect(cleaned.PYTHONPATH).toBeUndefined();
+    expect(cleaned.GTK_PATH).toBeUndefined();
+    expect(cleaned.QT_PLUGIN_PATH).toBeUndefined();
+    expect(cleaned.PYTHONDONTWRITEBYTECODE).toBeUndefined();
+    expect(cleaned.LD_LIBRARY_PATH).toBe("/opt/custom/lib");
+    expect(cleaned.PATH).toBe(`/usr/local/bin${path.delimiter}/usr/bin`);
+    expect(cleaned.XDG_DATA_DIRS).toBe("/usr/share");
   });
 });

@@ -2,6 +2,15 @@
 
 Each tagged release (`v*`) automatically publishes its matching section from this file as the GitHub Release description.
 
+## v0.1.3
+
+### Why this release
+Launching Proton / `umu-run` (or any system Python tool) from the Linux `.AppImage` failed with exit code `1` (`Fatal Python error: Failed to import encodings module`) because AppImage's `AppRun` leaked `PYTHONHOME`, `PYTHONPATH`, `LD_LIBRARY_PATH`, and `GTK_*` pointing into `/tmp/.mount_*` into child processes.
+
+### What changed
+- **Scrubbed AppImage runtime env pollution:** Cleared AppImage `/tmp/.mount_*` variables (`PYTHONHOME`, `PYTHONPATH`, `LD_LIBRARY_PATH`, `PATH` mount prefixes, `GTK_*`, `QT_*`, `XDG_DATA_DIRS`, `APPDIR`, `APPIMAGE`) in both the Tauri desktop launcher (`main.rs`) and Node backend (`buildCleanChildEnv`) before spawning game launchers, folder openers, and browser links.
+- **Verified against poisoned AppImage env:** Added unit tests (`buildCleanChildEnv`) and live `.AppImage` verification confirming `python3` / `umu-run` / `launch-desktop.sh --print-env` receive a clean host environment.
+
 ## v0.1.2
 
 ### Why this release

@@ -14,17 +14,25 @@ use tauri::Manager;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-const DEFAULT_MANAGER_ADDR: &str = "127.0.0.1:4175";
+fn manager_addr() -> String {
+    let port = env::var("VICEDOCK_MANAGER_PORT")
+        .ok()
+        .and_then(|s| s.trim().parse::<u16>().ok())
+        .unwrap_or(4175);
+    format!("127.0.0.1:{port}")
+}
 
 struct DaemonGuard(Mutex<Option<Child>>);
 
 fn request_daemon_shutdown() {
-    let addr: SocketAddr = DEFAULT_MANAGER_ADDR.parse().expect("valid addr");
+    let mgr_addr = manager_addr();
+    let addr: SocketAddr = mgr_addr.parse().expect("valid addr");
     if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
         let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-        let _ = stream.write_all(
-            b"POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1:4175\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        let req = format!(
+            "POST /api/shutdown HTTP/1.1\r\nHost: {mgr_addr}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         );
+        let _ = stream.write_all(req.as_bytes());
         let _ = stream.flush();
     }
     thread::sleep(Duration::from_millis(120));
@@ -153,9 +161,91 @@ fn resolve_node_binary(bundled_dirs: &[&PathBuf]) -> PathBuf {
     PathBuf::from(exe_name)
 }
 
+fn is_appimage_mount_path(val: &str, appdir: Option<&str>) -> bool {
+    if val.is_empty() {
+        return false;
+    }
+    if val.contains("/tmp/.mount_") {
+        return true;
+    }
+    if let Some(dir) = appdir {
+        if !dir.is_empty() && val.contains(dir) {
+            return true;
+        }
+    }
+    false
+}
+
+fn scrub_appimage_env(cmd: &mut Command) {
+    let appdir_opt = env::var("APPDIR").ok().filter(|s| !s.trim().is_empty());
+    let appdir_ref = appdir_opt.as_deref();
+    let has_mount_vars = appdir_ref.is_some()
+        || env::var("PYTHONHOME")
+            .map(|v| is_appimage_mount_path(&v, None))
+            .unwrap_or(false)
+        || env::var("LD_LIBRARY_PATH")
+            .map(|v| is_appimage_mount_path(&v, None))
+            .unwrap_or(false);
+
+    if !has_mount_vars {
+        return;
+    }
+
+    for key in ["APPDIR", "APPIMAGE", "OWD", "ARGV0", "PYTHONDONTWRITEBYTECODE"] {
+        cmd.env_remove(key);
+    }
+
+    for key in [
+        "PYTHONHOME",
+        "PYTHONPATH",
+        "PERLLIB",
+        "GSETTINGS_SCHEMA_DIR",
+        "GDK_PIXBUF_MODULE_FILE",
+        "GIO_MODULE_DIR",
+        "GTK_DATA_PREFIX",
+        "GTK_EXE_PREFIX",
+        "GTK_IM_MODULE_FILE",
+        "GTK_PATH",
+        "QT_PLUGIN_PATH",
+        "QML2_IMPORT_PATH",
+        "GST_PLUGIN_SYSTEM_PATH",
+    ] {
+        if let Ok(val) = env::var(key) {
+            if is_appimage_mount_path(&val, appdir_ref) {
+                cmd.env_remove(key);
+            }
+        }
+    }
+
+    for list_key in ["LD_LIBRARY_PATH", "XDG_DATA_DIRS"] {
+        if let Some(raw) = env::var_os(list_key) {
+            let kept: Vec<PathBuf> = env::split_paths(&raw)
+                .filter(|p| {
+                    let s = p.to_string_lossy();
+                    !is_appimage_mount_path(&s, appdir_ref)
+                })
+                .collect();
+            if kept.is_empty() {
+                cmd.env_remove(list_key);
+            } else if let Ok(joined) = env::join_paths(&kept) {
+                cmd.env(list_key, joined);
+            }
+        }
+    }
+}
+
 fn augmented_path_env() -> String {
+    let appdir_opt = env::var("APPDIR").ok().filter(|s| !s.trim().is_empty());
+    let appdir_ref = appdir_opt.as_deref();
     let mut parts: Vec<PathBuf> = env::var_os("PATH")
-        .map(|p| env::split_paths(&p).collect())
+        .map(|p| {
+            env::split_paths(&p)
+                .filter(|entry| {
+                    let s = entry.to_string_lossy();
+                    !is_appimage_mount_path(&s, appdir_ref)
+                })
+                .collect()
+        })
         .unwrap_or_default();
 
     if !cfg!(windows) {
@@ -208,6 +298,7 @@ fn server_command(
         let rt_dir = res_dir.join("runtime");
         let node_bin = resolve_node_binary(&[&rt_dir, &res_dir]);
         let mut cmd = Command::new(node_bin);
+        scrub_appimage_env(&mut cmd);
         cmd.env("PATH", augmented_path_env())
             .env("PLAYNMOD_DIST_DIR", res_dir.join("dist"))
             .env("PLAYNMOD_EXE_PATH", &current_exe_str)
@@ -225,6 +316,7 @@ fn server_command(
         if bundled_server.is_file() && dist_dir.is_dir() {
             let node_bin = resolve_node_binary(&[]);
             let mut cmd = Command::new(node_bin);
+            scrub_appimage_env(&mut cmd);
             cmd.env("PATH", augmented_path_env())
                 .env("PLAYNMOD_DIST_DIR", &dist_dir)
                 .env("PLAYNMOD_EXE_PATH", &current_exe_str)
@@ -243,6 +335,7 @@ fn server_command(
         } else {
             Command::new(pnpm_bin)
         };
+        scrub_appimage_env(&mut cmd);
         cmd.env("PATH", augmented_path_env())
             .env("PLAYNMOD_EXE_PATH", &current_exe_str)
             .arg("--dir")
@@ -287,7 +380,7 @@ fn is_port_listening(addr: SocketAddr) -> bool {
 }
 
 fn ensure_backend_daemon(tauri_resource_dir: Option<&PathBuf>) -> Option<Child> {
-    let addr: SocketAddr = DEFAULT_MANAGER_ADDR.parse().expect("valid addr");
+    let addr: SocketAddr = manager_addr().parse().expect("valid addr");
     if is_port_listening(addr) {
         return None;
     }
@@ -364,7 +457,7 @@ fn main() {
             let spawned_daemon = ensure_backend_daemon(res_dir.as_ref());
             app.manage(DaemonGuard(Mutex::new(spawned_daemon)));
 
-            let url = format!("http://{DEFAULT_MANAGER_ADDR}")
+            let url = format!("http://{}", manager_addr())
                 .parse()
                 .expect("valid url");
             tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::External(url))

@@ -1,6 +1,6 @@
 {
   "name": "vicedock-monorepo",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "Play 'n' Mod — Cross-platform local mod manager and direct launcher.",
   "license": "MIT",

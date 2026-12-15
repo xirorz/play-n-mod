@@ -370,6 +370,63 @@ export interface LaunchLifecycleResult {
   reverted: { removed: number; restored: number } | null;
 }
 
+const APPIMAGE_POISON_KEYS = [
+  "PYTHONHOME",
+  "PYTHONPATH",
+  "PERLLIB",
+  "GSETTINGS_SCHEMA_DIR",
+  "GDK_PIXBUF_MODULE_FILE",
+  "GIO_MODULE_DIR",
+  "GTK_DATA_PREFIX",
+  "GTK_EXE_PREFIX",
+  "GTK_IM_MODULE_FILE",
+  "GTK_PATH",
+  "QT_PLUGIN_PATH",
+  "QML2_IMPORT_PATH",
+  "GST_PLUGIN_SYSTEM_PATH",
+];
+
+function isAppImageMountValue(value: string | undefined, appDir: string): boolean {
+  if (!value) return false;
+  if (value.includes("/tmp/.mount_")) return true;
+  if (appDir && value.includes(appDir)) return true;
+  return false;
+}
+
+export function buildCleanChildEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env
+): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = { ...baseEnv };
+  const appDir = (clean.APPDIR ?? "").trim();
+
+  delete clean.APPDIR;
+  delete clean.APPIMAGE;
+  delete clean.OWD;
+  delete clean.ARGV0;
+  delete clean.PYTHONDONTWRITEBYTECODE;
+
+  for (const key of APPIMAGE_POISON_KEYS) {
+    if (isAppImageMountValue(clean[key], appDir)) {
+      delete clean[key];
+    }
+  }
+
+  for (const listKey of ["LD_LIBRARY_PATH", "PATH", "XDG_DATA_DIRS"]) {
+    const raw = clean[listKey];
+    if (!raw) continue;
+    const filtered = raw
+      .split(path.delimiter)
+      .filter((entry) => entry && !isAppImageMountValue(entry, appDir));
+    if (filtered.length === 0) {
+      delete clean[listKey];
+    } else {
+      clean[listKey] = filtered.join(path.delimiter);
+    }
+  }
+
+  return clean;
+}
+
 export async function executeLaunchLifecycle(
   opts: LaunchLifecycleOptions
 ): Promise<LaunchLifecycleResult> {
@@ -472,6 +529,7 @@ export async function executeLaunchLifecycle(
     shell: true,
     detached: false,
     stdio: "ignore",
+    env: buildCleanChildEnv(),
   });
 
   state = {
@@ -1189,6 +1247,7 @@ const server = http.createServer(async (req, res) => {
       const child = spawn(opener, [targetDir], {
         detached: true,
         stdio: "ignore",
+        env: buildCleanChildEnv(),
       });
       child.unref();
       sendJson(res, 200, { ok: true, opened: targetDir });
@@ -1219,6 +1278,7 @@ const server = http.createServer(async (req, res) => {
         shell: false,
         detached: true,
         stdio: "ignore",
+        env: buildCleanChildEnv(),
       });
       child.unref();
       sendJson(res, 200, { ok: true, url: parsed.href });
