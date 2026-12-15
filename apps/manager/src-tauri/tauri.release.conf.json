@@ -1,7 +1,7 @@
 {
   "bundle": {
-    "resources": {
-      "resources/**/*": "resources/"
-    }
+    "resources": [
+      "resources/"
+    ]
   }
 }

@@ -2,11 +2,16 @@
 
 Each tagged release (`v*`) automatically publishes its matching section from this file as the GitHub Release description.
 
-## Unreleased
+## v0.1.2
 
-### Added
-- **Support on Ko-fi link:** Added a **Support on Ko-fi** (`https://ko-fi.com/xirorz`) button at the bottom of the sidebar and in `README.md`, opening safely in your system browser via `POST /api/open-url` inside desktop builds on Windows and Linux.
-- **Automated GitHub Release notes:** Release tags now pull their release summary directly from `CHANGELOG.md` so players can see at a glance why each release was shipped and what changed.
+### Why this release
+In `v0.1.0` and `v0.1.1`, the bundled installers (Linux `.AppImage`, `.deb`, and Windows NSIS `.exe`) flattened the embedded `resources/` directory (`resources/**/*`), preventing the desktop launcher from finding `resources/runtime/node` and `resources/dist/index.html` and causing a connection-refused error on `127.0.0.1:4175`. This release fixes standalone packaging across all platforms and tests the built `.AppImage` end-to-end.
+
+### What changed
+- **Fixed standalone installer packaging (`.AppImage`, `.deb`, Windows NSIS `.exe`):** Switched `tauri.release.conf.json` to Tauri v2 array resource mapping (`["resources/"]`) so nested folders (`resources/runtime/node[.exe]`, `resources/server.mjs`, `resources/dist/assets/*`) are preserved inside every release package.
+- **Hardened AppImage / standalone discovery & logging:** Added native `app.path().resource_dir()`, `APPDIR`/`APPIMAGE` path resolution, and `daemon.log` backend startup logging in the desktop launcher.
+- **Added Support on Ko-fi link:** Added a **Support on Ko-fi** (`https://ko-fi.com/xirorz`) button at the bottom of the sidebar and in `README.md`, opening cleanly in your system browser via `POST /api/open-url`.
+- **README walkthrough & automated release notes:** Added full 5-screen feature walkthrough screenshots to `README.md` and automated GitHub Release descriptions from `CHANGELOG.md`.
 
 ## v0.1.1
 

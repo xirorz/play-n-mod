@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::env;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
@@ -69,8 +70,18 @@ fn resolve_repo_root() -> Option<PathBuf> {
     None
 }
 
-fn resolve_standalone_resources() -> Option<PathBuf> {
+fn resolve_standalone_resources(tauri_resource_dir: Option<&PathBuf>) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(res) = tauri_resource_dir {
+        candidates.push(res.join("resources"));
+        candidates.push(res.clone());
+    }
+    if let Some(appdir) = env::var_os("APPDIR").filter(|s| !s.is_empty()) {
+        let root = PathBuf::from(appdir);
+        candidates.push(root.join("usr/lib/Play 'n' Mod/resources"));
+        candidates.push(root.join("usr/lib/play-n-mod/resources"));
+        candidates.push(root.join("usr/share/play-n-mod/resources"));
+    }
     if let Ok(exe) = env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("resources"));
@@ -82,7 +93,7 @@ fn resolve_standalone_resources() -> Option<PathBuf> {
     }
     candidates
         .into_iter()
-        .find(|p| p.join("server.mjs").is_file() && p.join("dist").is_dir())
+        .find(|p| p.join("server.mjs").is_file() && p.join("dist").join("index.html").is_file())
 }
 
 fn resolve_pnpm_binary() -> PathBuf {
@@ -113,10 +124,10 @@ fn resolve_pnpm_binary() -> PathBuf {
     PathBuf::from("pnpm")
 }
 
-fn resolve_node_binary(bundled_runtime_dir: Option<&PathBuf>) -> PathBuf {
+fn resolve_node_binary(bundled_dirs: &[&PathBuf]) -> PathBuf {
     let exe_name = if cfg!(windows) { "node.exe" } else { "node" };
-    if let Some(rt_dir) = bundled_runtime_dir {
-        let bundled = rt_dir.join(exe_name);
+    for dir in bundled_dirs {
+        let bundled = dir.join(exe_name);
         if bundled.is_file() {
             return bundled;
         }
@@ -178,16 +189,24 @@ fn configure_background_command(cmd: &mut Command) {
     let _ = cmd;
 }
 
-fn server_command(extra_args: &[&str]) -> Result<Command, String> {
-    let current_exe_str = env::current_exe()
+fn server_command(
+    extra_args: &[&str],
+    tauri_resource_dir: Option<&PathBuf>,
+) -> Result<Command, String> {
+    let current_exe_str = env::var("APPIMAGE")
         .ok()
-        .map(|p| p.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            env::current_exe()
+                .ok()
+                .map(|p| p.to_string_lossy().to_string())
+        })
         .unwrap_or_default();
 
     // Tier 1: Standalone packaged release (resources/server.mjs + resources/dist + bundled node)
-    if let Some(res_dir) = resolve_standalone_resources() {
+    if let Some(res_dir) = resolve_standalone_resources(tauri_resource_dir) {
         let rt_dir = res_dir.join("runtime");
-        let node_bin = resolve_node_binary(Some(&rt_dir));
+        let node_bin = resolve_node_binary(&[&rt_dir, &res_dir]);
         let mut cmd = Command::new(node_bin);
         cmd.env("PATH", augmented_path_env())
             .env("PLAYNMOD_DIST_DIR", res_dir.join("dist"))
@@ -204,7 +223,7 @@ fn server_command(extra_args: &[&str]) -> Result<Command, String> {
         let bundled_server = repo_root.join("apps/manager/dist-server/server.mjs");
         let dist_dir = repo_root.join("apps/manager/dist");
         if bundled_server.is_file() && dist_dir.is_dir() {
-            let node_bin = resolve_node_binary(None);
+            let node_bin = resolve_node_binary(&[]);
             let mut cmd = Command::new(node_bin);
             cmd.env("PATH", augmented_path_env())
                 .env("PLAYNMOD_DIST_DIR", &dist_dir)
@@ -242,27 +261,82 @@ fn server_command(extra_args: &[&str]) -> Result<Command, String> {
     Err("Unable to locate Play 'n' Mod backend resources or repository root.".to_string())
 }
 
+fn daemon_log_path() -> Option<PathBuf> {
+    if let Ok(explicit) = env::var("VICEDOCK_DATA_DIR") {
+        if !explicit.trim().is_empty() {
+            let p = PathBuf::from(explicit).join("daemon.log");
+            let _ = p.parent().map(fs::create_dir_all);
+            return Some(p);
+        }
+    }
+    let base = if cfg!(windows) {
+        env::var_os("APPDATA")
+            .or_else(|| env::var_os("USERPROFILE"))
+            .map(PathBuf::from)?
+            .join("ViceDock")
+    } else {
+        PathBuf::from(env::var_os("HOME")?)
+            .join(".local/share/vicedock")
+    };
+    let _ = fs::create_dir_all(&base);
+    Some(base.join("daemon.log"))
+}
+
 fn is_port_listening(addr: SocketAddr) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(150)).is_ok()
 }
 
-fn ensure_backend_daemon() -> Option<Child> {
+fn ensure_backend_daemon(tauri_resource_dir: Option<&PathBuf>) -> Option<Child> {
     let addr: SocketAddr = DEFAULT_MANAGER_ADDR.parse().expect("valid addr");
     if is_port_listening(addr) {
         return None;
     }
 
-    let mut cmd = server_command(&[]).ok()?;
+    let mut cmd = match server_command(&[], tauri_resource_dir) {
+        Ok(c) => c,
+        Err(err) => {
+            if let Some(log_path) = daemon_log_path() {
+                if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log_path) {
+                    let _ = writeln!(f, "[play-n-mod] server_command failed: {err}");
+                }
+            }
+            return None;
+        }
+    };
     configure_background_command(&mut cmd);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
 
-    let child = cmd.spawn().ok()?;
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let (stdout_cfg, stderr_cfg) = if let Some(log_path) = daemon_log_path() {
+        let out = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&log_path)
+            .ok();
+        let err = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .ok();
+        match (out, err) {
+            (Some(o), Some(e)) => (Stdio::from(o), Stdio::from(e)),
+            _ => (Stdio::null(), Stdio::null()),
+        }
+    } else {
+        (Stdio::null(), Stdio::null())
+    };
+
+    cmd.stdin(Stdio::null())
+        .stdout(stdout_cfg)
+        .stderr(stderr_cfg);
+
+    let mut child = cmd.spawn().ok()?;
+    let deadline = Instant::now() + Duration::from_secs(12);
     while Instant::now() < deadline {
         if is_port_listening(addr) {
             return Some(child);
+        }
+        if let Ok(Some(_status)) = child.try_wait() {
+            return None;
         }
         thread::sleep(Duration::from_millis(100));
     }
@@ -276,7 +350,7 @@ fn main() {
     //   play-n-mod --launch   (stages active mod profile, backs up saves if needed, runs game, auto-reverts)
     for flag in ["--launch", "--apply", "--revert"] {
         if args.iter().any(|a| a == flag) {
-            let status = server_command(&[flag])
+            let status = server_command(&[flag], None)
                 .expect("failed to configure Play 'n' Mod backend command")
                 .status()
                 .unwrap_or_else(|e| panic!("failed to execute play-n-mod {flag}: {e}"));
@@ -284,11 +358,12 @@ fn main() {
         }
     }
 
-    let spawned_daemon = ensure_backend_daemon();
-
     tauri::Builder::default()
-        .manage(DaemonGuard(Mutex::new(spawned_daemon)))
         .setup(|app| {
+            let res_dir = app.path().resource_dir().ok();
+            let spawned_daemon = ensure_backend_daemon(res_dir.as_ref());
+            app.manage(DaemonGuard(Mutex::new(spawned_daemon)));
+
             let url = format!("http://{DEFAULT_MANAGER_ADDR}")
                 .parse()
                 .expect("valid url");
@@ -302,10 +377,11 @@ fn main() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 let app_handle = window.app_handle();
-                let guard = app_handle.state::<DaemonGuard>();
-                if let Ok(mut slot) = guard.0.lock() {
-                    shutdown_owned_daemon(&mut *slot);
-                };
+                if let Some(guard) = app_handle.try_state::<DaemonGuard>() {
+                    if let Ok(mut slot) = guard.0.lock() {
+                        shutdown_owned_daemon(&mut *slot);
+                    }
+                }
             }
         })
         .run(tauri::generate_context!())
