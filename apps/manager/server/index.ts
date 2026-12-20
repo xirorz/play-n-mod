@@ -26,6 +26,7 @@ import {
   fetchAndInstallRuntime,
   hasWineDllOverride,
   inspectLibraryModPlatformInfo,
+  isOverridablePeRejection,
   listSaveBackups,
   parseCrashReports,
   prepareThirdPartyZipPackage,
@@ -609,18 +610,27 @@ export async function executeLaunchLifecycle(
 
 function installModFromZipBytes(
   zipBytes: Uint8Array,
-  source: "hub" | "local-import"
-): { record?: LibraryModRecord; error?: string; report: ReturnType<typeof vetZipPackage> } {
+  source: "hub" | "local-import",
+  allowPeOverride = false
+): {
+  record?: LibraryModRecord;
+  error?: string;
+  overridable?: boolean;
+  report: ReturnType<typeof vetZipPackage>;
+} {
   const preReport = vetZipPackage(zipBytes);
-  if (!preReport.manifest || preReport.verdict === "REJECT") {
+  const canOverride =
+    Boolean(preReport.manifest) && isOverridablePeRejection(preReport.findings);
+  if (!preReport.manifest || (preReport.verdict === "REJECT" && !(allowPeOverride && canOverride))) {
     return {
       error: "Blocked by Play 'n' Mod local security vetter (verdict: REJECT).",
+      overridable: canOverride,
       report: preReport,
     };
   }
   const id = preReport.manifest.id;
   const modDir = path.join(config.paths.libraryDir, id);
-  const report = extractVerifiedZip(zipBytes, modDir);
+  const report = extractVerifiedZip(zipBytes, modDir, { allowPeOverride });
 
   const activeProfile = config.profiles.find(
     (p) => p.id === config.activeProfileId
@@ -632,6 +642,9 @@ function installModFromZipBytes(
     writeJsonAtomic(CONFIG_PATH, config);
   }
 
+  const effectiveVerdict =
+    allowPeOverride && report.verdict === "REJECT" ? "REVIEW" : report.verdict;
+
   const record: LibraryModRecord = {
     manifest: report.manifest!,
     enabled: activeProfile ? activeProfile.enabledModIds.includes(id) : false,
@@ -639,7 +652,7 @@ function installModFromZipBytes(
     source,
     packageSha256: report.packageSha256,
     trustTier: report.trustTier,
-    verdict: report.verdict,
+    verdict: effectiveVerdict,
     dirPath: modDir,
   };
 
@@ -716,7 +729,8 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(204, {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, X-ViceDock-Filename",
+      "Access-Control-Allow-Headers":
+        "Content-Type, X-ViceDock-Filename, X-ViceDock-Allow-Override",
     });
     res.end();
     return;
@@ -916,7 +930,8 @@ const server = http.createServer(async (req, res) => {
     const handleImportedModBytes = (
       filename: string,
       raw: Buffer,
-      manifestOverride?: Partial<ModManifest>
+      manifestOverride?: Partial<ModManifest>,
+      allowPeOverride = false
     ): {
       status: number;
       payload: Record<string, unknown>;
@@ -931,9 +946,13 @@ const server = http.createServer(async (req, res) => {
         const prepared = prepareThirdPartyZipPackage(
           raw,
           filename,
-          manifestOverride ?? {}
+          manifestOverride ?? {},
+          { allowPeOverride }
         );
-        if (!prepared.manifest || prepared.report.verdict === "REJECT") {
+        if (
+          !prepared.manifest ||
+          (!allowPeOverride && prepared.report.verdict === "REJECT")
+        ) {
           return {
             status: 422,
             payload: {
@@ -941,7 +960,9 @@ const server = http.createServer(async (req, res) => {
                 prepared.report.findings[0]?.message ||
                 "Archive blocked by local security vetter (verdict: REJECT).",
               report: prepared.report,
+              findings: prepared.report.findings,
               skippedFiles: prepared.skippedFiles,
+              overridable: isOverridablePeRejection(prepared.report.findings),
             },
           };
         }
@@ -951,12 +972,16 @@ const server = http.createServer(async (req, res) => {
         quarantinedHelperFiles = prepared.quarantinedHelperFiles;
       } else if (lower.endsWith(".asi") || lower.endsWith(".dll")) {
         const peCheck = vetPeBinary(raw, filename);
-        if (peCheck.verdict === "REJECT") {
+        if (peCheck.verdict === "REJECT" && !allowPeOverride) {
           return {
             status: 422,
             payload: {
-              error: "Binary blocked by local PE vetter (verdict: REJECT).",
+              error:
+                peCheck.findings[0]?.message ||
+                "Binary blocked by local PE vetter (verdict: REJECT).",
               pe: peCheck,
+              findings: peCheck.findings,
+              overridable: isOverridablePeRejection(peCheck.findings),
             },
           };
         }
@@ -985,11 +1010,20 @@ const server = http.createServer(async (req, res) => {
         };
       }
 
-      const resInstall = installModFromZipBytes(zipBytes, "local-import");
+      const resInstall = installModFromZipBytes(
+        zipBytes,
+        "local-import",
+        allowPeOverride
+      );
       if (resInstall.error || !resInstall.record) {
         return {
           status: 422,
-          payload: { error: resInstall.error, report: resInstall.report },
+          payload: {
+            error: resInstall.error,
+            report: resInstall.report,
+            findings: resInstall.report.findings,
+            overridable: Boolean(resInstall.overridable),
+          },
         };
       }
       if (quarantinedHelperFiles.length > 0) {
@@ -1026,7 +1060,58 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: "Empty upload body." });
         return;
       }
-      const outcome = handleImportedModBytes(filename, raw);
+      const allowOverride =
+        String(req.headers["x-vicedock-allow-override"] || "").toLowerCase() ===
+        "true";
+      const outcome = handleImportedModBytes(filename, raw, undefined, allowOverride);
+      sendJson(res, outcome.status, outcome.payload);
+      return;
+    }
+
+    if (req.method === "POST" && p === "/api/mods/import-path") {
+      const body = await readJsonBody(req);
+      const rawPath = typeof body.filePath === "string" ? body.filePath.trim() : "";
+      if (!rawPath) {
+        sendJson(res, 400, { error: "Missing filePath." });
+        return;
+      }
+      const resolved = path.resolve(rawPath);
+      if (!fs.existsSync(resolved)) {
+        sendJson(res, 404, { error: "File not found on disk." });
+        return;
+      }
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(resolved);
+      } catch (err) {
+        sendJson(res, 400, {
+          error: err instanceof Error ? err.message : "Unable to inspect file.",
+        });
+        return;
+      }
+      if (!stat.isFile()) {
+        sendJson(res, 400, {
+          error:
+            "Drop mod files (.zip, .asi, .dll, .lua, .luau, .ini, .json), not folders.",
+        });
+        return;
+      }
+      if (stat.size === 0) {
+        sendJson(res, 400, { error: "File is empty." });
+        return;
+      }
+      if (stat.size > 250 * 1024 * 1024) {
+        sendJson(res, 413, { error: "File exceeds 250 MB import limit." });
+        return;
+      }
+      const allowOverride = body.allowOverride === true;
+      const raw = fs.readFileSync(resolved);
+      const outcome = handleImportedModBytes(
+        path.basename(resolved),
+        raw,
+        undefined,
+        allowOverride
+      );
       sendJson(res, outcome.status, outcome.payload);
       return;
     }
@@ -1039,11 +1124,13 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: "Missing base64Bytes." });
         return;
       }
+      const allowOverride = body.allowOverride === true;
       const raw = Buffer.from(base64Bytes, "base64");
       const outcome = handleImportedModBytes(
         filename,
         raw,
-        (body.manifestOverride ?? {}) as Partial<ModManifest>
+        (body.manifestOverride ?? {}) as Partial<ModManifest>,
+        allowOverride
       );
       sendJson(res, outcome.status, outcome.payload);
       return;

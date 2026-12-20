@@ -28,6 +28,7 @@ export function MyModsView({
   runtimeConflictPrompt,
   helperBusyKey,
   overrideBusy,
+  importing = false,
   onImportFile,
   onToggleMod,
   onRemoveMod,
@@ -42,6 +43,7 @@ export function MyModsView({
   runtimeConflictPrompt: { runtime: RuntimeStatus; warning: string } | null;
   helperBusyKey: string | null;
   overrideBusy: boolean;
+  importing?: boolean;
   onImportFile: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onToggleMod: (modId: string, enabled: boolean) => void;
   onRemoveMod: (modId: string) => void;
@@ -83,14 +85,25 @@ export function MyModsView({
             </h1>
             <p className="text-sm text-[#9AA1B8] mt-1">
               Isolated staging: mods live in your library and are copied or linked into the layer
-              only at launch.
+              only at launch. Drag &amp; drop{" "}
+              <code className="font-mono text-[#3BE1D0]">.zip</code>,{" "}
+              <code className="font-mono text-[#3BE1D0]">.asi</code>,{" "}
+              <code className="font-mono text-[#3BE1D0]">.lua</code>, or{" "}
+              <code className="font-mono text-[#3BE1D0]">.luau</code> files anywhere in this window
+              to import.
             </p>
           </div>
-          <label className="h-11 px-5 rounded-[8px] bg-[#FF4F9A] hover:brightness-110 text-[#0A0C12] text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition shrink-0">
+          <label
+            className={`h-11 px-5 rounded-[8px] bg-[#FF4F9A] text-[#0A0C12] text-sm font-semibold inline-flex items-center gap-2 transition shrink-0 ${
+              importing ? "opacity-60 pointer-events-none" : "hover:brightness-110 cursor-pointer"
+            }`}
+          >
             <Upload className="w-4 h-4 stroke-[2]" />
-            Import .zip / .asi / .lua / .luau
+            {importing ? "Importing…" : "Import .zip / .asi / .lua / .luau"}
             <input
               type="file"
+              multiple
+              disabled={importing}
               accept=".zip,.asi,.dll,.lua,.luau,.ini,.json"
               onChange={onImportFile}
               className="hidden"
@@ -237,13 +250,21 @@ export function MyModsView({
 
         {/* Mod Cards List */}
         {state.library.length === 0 ? (
-          <div className="vd-card p-6 text-sm text-[#9AA1B8]">
-            Your isolated library is empty. Import a local{" "}
-            <code className="font-mono text-[#3BE1D0]">.zip</code>,{" "}
-            <code className="font-mono text-[#3BE1D0]">.asi</code>,{" "}
-            <code className="font-mono text-[#3BE1D0]">.lua</code>, or{" "}
-            <code className="font-mono text-[#3BE1D0]">.luau</code> mod archive using the{" "}
-            <strong className="text-[#E8EAF2]">Import</strong> button above.
+          <div className="vd-card border-dashed border-[#353C52] p-8 text-center text-sm text-[#9AA1B8] space-y-2">
+            <div className="inline-flex items-center justify-center w-10 h-10 rounded-[10px] bg-[#FF4F9A]/15 text-[#FF4F9A] mb-1">
+              <Upload className="w-5 h-5 stroke-[1.75]" />
+            </div>
+            <div className="text-[#E8EAF2] font-semibold">
+              Your isolated library is empty
+            </div>
+            <div>
+              Drag &amp; drop local{" "}
+              <code className="font-mono text-[#3BE1D0]">.zip</code>,{" "}
+              <code className="font-mono text-[#3BE1D0]">.asi</code>,{" "}
+              <code className="font-mono text-[#3BE1D0]">.lua</code>, or{" "}
+              <code className="font-mono text-[#3BE1D0]">.luau</code> mod files anywhere in this
+              window, or click the <strong className="text-[#E8EAF2]">Import</strong> button above.
+            </div>
           </div>
         ) : (
           <div className="space-y-3.5">

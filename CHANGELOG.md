@@ -2,6 +2,16 @@
 
 Each tagged release (`v*`) automatically publishes its matching section from this file as the GitHub Release description.
 
+## v0.1.4
+
+### Why this release
+Adds full drag-and-drop mod importing directly inside the desktop app, an explicit override flow for flagged `.asi` / archive imports, and fixes Windows backslash ZIP archives that previously triggered false path-traversal rejections.
+
+### What changed
+- **Drag-and-drop mod importing:** Drop `.zip`, `.asi`, `.dll`, or `.luau` mod files directly onto **My Mods** (powered by native Tauri drag-and-drop events and backend file import endpoints).
+- **Import-anyway override:** Allows explicitly confirming imports when static vetting flags a package with warnings or non-critical issues.
+- **Windows backslash ZIP compatibility:** Normalizes Windows-created archive directory entries ending with `\` and skips bundled `third_party/` helper folders cleanly so community packs (such as Real Garages VI) import without false `ZIP_PATH_TRAVERSAL` errors.
+
 ## v0.1.3
 
 ### Why this release

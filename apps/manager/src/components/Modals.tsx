@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Check, Copy, RotateCcw, ShieldCheck, Terminal, X } from "lucide-react";
+import { Check, Copy, RotateCcw, ShieldAlert, ShieldCheck, Terminal, X } from "lucide-react";
 import {
   HelperToolRunResult,
   InstalledGameMod,
@@ -446,6 +446,101 @@ export function HelperResultModal({
         >
           Close
         </button>
+      </div>
+    </ModalFrame>
+  );
+}
+
+export function VetterOverrideModal({
+  prompt,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  prompt: {
+    label: string;
+    error: string;
+    findings: Array<{
+      severity: "critical" | "high" | "medium" | "info";
+      code: string;
+      message: string;
+      detail?: string;
+    }>;
+  } | null;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  if (!prompt) return null;
+
+  const severityTone = (severity: "critical" | "high" | "medium" | "info") => {
+    if (severity === "critical" || severity === "high") return "er";
+    if (severity === "medium") return "wa";
+    return "cy";
+  };
+
+  return (
+    <ModalFrame onClose={onCancel} maxWidthClass="max-w-xl">
+      <div className="p-6 space-y-4">
+        <div className="flex items-start gap-3.5">
+          <div className="w-10 h-10 rounded-[10px] bg-[#F5B544]/15 border border-[#F5B544]/40 flex items-center justify-center shrink-0">
+            <ShieldAlert className="w-5 h-5 text-[#F5B544]" strokeWidth={1.75} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h2 className="font-display text-lg font-semibold text-[#E8EAF2]">
+              Security vetter flagged this mod
+            </h2>
+            <p className="font-mono text-xs text-[#3BE1D0] mt-0.5 break-all">
+              {prompt.label}
+            </p>
+            <p className="text-sm text-[#9AA1B8] mt-1.5 leading-snug">
+              Play &apos;n&apos; Mod blocked this binary because of its Windows PE import table.
+              Plugins compiled with Rust or MinGW often link{" "}
+              <code className="font-mono text-[#E8EAF2]">WS2_32.dll</code> and{" "}
+              <code className="font-mono text-[#E8EAF2]">CreateProcessW</code> by default — only
+              override if you trust where you downloaded this file.
+            </p>
+          </div>
+        </div>
+
+        <div className="rounded-[10px] bg-[#11141D] border border-[#272D3E] p-3 max-h-60 overflow-y-auto space-y-2">
+          {prompt.findings.map((f, idx) => (
+            <div
+              key={`${f.code}-${idx}`}
+              className="rounded-[8px] bg-[#171B27] border border-[#272D3E] px-3 py-2 space-y-1"
+            >
+              <div className="flex items-center gap-2 flex-wrap">
+                <Pill tone={severityTone(f.severity)}>{f.severity.toUpperCase()}</Pill>
+                <span className="font-mono text-[0.75rem] text-[#9AA1B8]">{f.code}</span>
+              </div>
+              <div className="text-[0.8125rem] text-[#E8EAF2] leading-snug">{f.message}</div>
+              {f.detail && (
+                <div className="font-mono text-[0.75rem] text-[#7F869E] break-words">
+                  {f.detail}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+
+        <div className="flex items-center justify-end gap-2.5 pt-1">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onCancel}
+            className="h-10 px-4 rounded-[8px] bg-transparent hover:bg-[#1E2332] text-sm font-medium text-[#9AA1B8] hover:text-[#E8EAF2] cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onConfirm}
+            className="h-10 px-4 rounded-[8px] bg-[#F5B544] hover:brightness-110 disabled:opacity-45 text-[#0A0C12] text-sm font-semibold cursor-pointer"
+          >
+            {busy ? "Importing…" : "Import Anyway (Trust)"}
+          </button>
+        </div>
       </div>
     </ModalFrame>
   );

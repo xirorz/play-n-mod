@@ -467,8 +467,51 @@ fn main() {
                 .build()?;
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Destroyed = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::DragDrop(drag_event) => {
+                if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
+                    match drag_event {
+                        tauri::DragDropEvent::Enter { paths, .. } => {
+                            let names: Vec<String> = paths
+                                .iter()
+                                .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+                                .collect();
+                            let detail = serde_json::json!({
+                                "count": paths.len(),
+                                "names": names,
+                            });
+                            if let Ok(json) = serde_json::to_string(&detail) {
+                                let script = format!(
+                                    "window.dispatchEvent(new CustomEvent('playnmod:drag-enter', {{ detail: {json} }}));"
+                                );
+                                let _ = wv.eval(&script);
+                            }
+                        }
+                        tauri::DragDropEvent::Leave => {
+                            let _ = wv.eval(
+                                "window.dispatchEvent(new CustomEvent('playnmod:drag-leave'));",
+                            );
+                        }
+                        tauri::DragDropEvent::Drop { paths, .. } => {
+                            let path_strs: Vec<String> = paths
+                                .iter()
+                                .map(|p| p.to_string_lossy().to_string())
+                                .collect();
+                            let detail = serde_json::json!({
+                                "paths": path_strs,
+                            });
+                            if let Ok(json) = serde_json::to_string(&detail) {
+                                let script = format!(
+                                    "window.dispatchEvent(new CustomEvent('playnmod:drag-drop', {{ detail: {json} }}));"
+                                );
+                                let _ = wv.eval(&script);
+                            }
+                        }
+                        tauri::DragDropEvent::Over { .. } | _ => {}
+                    }
+                }
+            }
+            tauri::WindowEvent::Destroyed => {
                 let app_handle = window.app_handle();
                 if let Some(guard) = app_handle.try_state::<DaemonGuard>() {
                     if let Ok(mut slot) = guard.0.lock() {
@@ -476,6 +519,7 @@ fn main() {
                     }
                 }
             }
+            _ => {}
         })
         .run(tauri::generate_context!())
         .expect("error while running Play 'n' Mod desktop app");

@@ -101,7 +101,7 @@ export function Sidebar({
             Play &apos;n&apos; Mod
           </div>
           <div className="font-mono text-xs text-[#7F869E] truncate">
-            v0.1.3 · local mod manager
+            v0.1.4 · local mod manager
           </div>
         </div>
       </div>

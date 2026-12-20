@@ -96,7 +96,7 @@ export function vetZipPackage(
     };
   }
 
-  const rawNames = Object.keys(entries).filter((k) => !k.endsWith("/"));
+  const rawNames = Object.keys(entries).filter((k) => !k.endsWith("/") && !k.endsWith("\\"));
   if (rawNames.length === 0) {
     findings.push({
       severity: "critical",
@@ -362,6 +362,7 @@ const SKIPPED_TOP_DIRS = new Set([
   "doc",
   "tests",
   "test",
+  "third_party",
   ".github",
   ".git",
   "__macosx",
@@ -414,6 +415,18 @@ function makeRejectedReport(
   };
 }
 
+export function isOverridablePeRejection(findings: VettingFinding[]): boolean {
+  if (!Array.isArray(findings) || findings.length === 0) return false;
+  const hasPeBlocker = findings.some(
+    (f) => f.code.startsWith("PE_") && (f.severity === "critical" || f.severity === "high")
+  );
+  if (!hasPeBlocker) return false;
+  const hasNonPeCritical = findings.some(
+    (f) => f.severity === "critical" && !f.code.startsWith("PE_")
+  );
+  return !hasNonPeCritical;
+}
+
 /**
  * Accepts either a native ViceDock archive (containing `vicedock.mod.json`) or
  * a raw third-party community `.zip`. For raw archives, helper/source/build files
@@ -423,7 +436,8 @@ function makeRejectedReport(
 export function prepareThirdPartyZipPackage(
   zipBytes: Uint8Array,
   originalFilename: string,
-  overrides: Partial<ModManifest> = {}
+  overrides: Partial<ModManifest> = {},
+  options?: { allowPeOverride?: boolean }
 ): PreparedThirdPartyZip {
   const buf = zipBytes instanceof Buffer ? zipBytes : Buffer.from(zipBytes);
   const rawSha = createHash("sha256").update(buf).digest("hex");
@@ -450,7 +464,7 @@ export function prepareThirdPartyZipPackage(
     };
   }
 
-  const rawNames = Object.keys(entries).filter((k) => !k.endsWith("/"));
+  const rawNames = Object.keys(entries).filter((k) => !k.endsWith("/") && !k.endsWith("\\"));
   if (rawNames.length === 0) {
     return {
       zipBytes: buf,
@@ -671,7 +685,7 @@ export function prepareThirdPartyZipPackage(
     }
   }
 
-  if (peReports.some((p) => p.verdict === "REJECT")) {
+  if (peReports.some((p) => p.verdict === "REJECT") && !options?.allowPeOverride) {
     return {
       zipBytes: buf,
       manifest: null,
@@ -722,7 +736,8 @@ export function prepareThirdPartyZipPackage(
 
   let inferredTitle = "";
   for (const [entryName, entryData] of unwrapped.entries()) {
-    if (entryName.toLowerCase() === "readme.md") {
+    const lowName = entryName.toLowerCase();
+    if (lowName === "readme.md" || lowName === "readme.txt") {
       const text = Buffer.from(entryData).toString("utf8").slice(0, 1024);
       const heading = text.match(/^#\s+([^\r\n]{2,64})/m);
       if (heading) {
@@ -894,10 +909,15 @@ export function wrapSingleModFileAsZip(
 
 export function extractVerifiedZip(
   zipBytes: Uint8Array,
-  destDir: string
+  destDir: string,
+  options?: { allowPeOverride?: boolean }
 ): PackageVettingReport {
   const report = vetZipPackage(zipBytes);
-  if (!report.manifest || report.verdict === "REJECT") {
+  const allowBypass =
+    Boolean(options?.allowPeOverride) &&
+    Boolean(report.manifest) &&
+    isOverridablePeRejection(report.findings);
+  if (!report.manifest || (report.verdict === "REJECT" && !allowBypass)) {
     return report;
   }
 
@@ -908,7 +928,7 @@ export function extractVerifiedZip(
   fs.mkdirSync(destDir, { recursive: true });
 
   for (const [rawName, data] of Object.entries(entries)) {
-    if (rawName.endsWith("/")) continue;
+    if (rawName.endsWith("/") || rawName.endsWith("\\")) continue;
     if (!isSafeRelativePath(rawName)) continue;
     const clean = normalizeRelPath(rawName);
     const outPath = path.resolve(destDir, clean);

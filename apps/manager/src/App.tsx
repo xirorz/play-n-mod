@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { Upload } from "lucide-react";
 import { BackupsView } from "./components/BackupsView";
 import { CrashesView } from "./components/CrashesView";
 import {
@@ -6,6 +7,7 @@ import {
   HelperResultModal,
   PeInspectionModal,
   RestoreBackupModal,
+  VetterOverrideModal,
 } from "./components/Modals";
 import { MyModsView } from "./components/MyModsView";
 import { PathsRuntimeView } from "./components/PathsRuntimeView";
@@ -47,6 +49,25 @@ export function App() {
     return 100;
   });
   const [creatingBackup, setCreatingBackup] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const importingRef = useRef(false);
+  const dragDepthRef = useRef(0);
+  const [dragOverlay, setDragOverlay] = useState<{
+    active: boolean;
+    count: number;
+    names: string[];
+  }>({ active: false, count: 0, names: [] });
+  const [vetterOverridePrompt, setVetterOverridePrompt] = useState<{
+    label: string;
+    error: string;
+    findings: Array<{
+      severity: "critical" | "high" | "medium" | "info";
+      code: string;
+      message: string;
+      detail?: string;
+    }>;
+    retry: () => Promise<void>;
+  } | null>(null);
   const [restoreConfirm, setRestoreConfirm] = useState<SaveBackupSummary | null>(null);
   const [restoringBackup, setRestoringBackup] = useState(false);
   const [layerDrafts, setLayerDrafts] = useState<Record<string, LayerOverride>>({});
@@ -186,30 +207,7 @@ export function App() {
     showToast("Removed from library", modId, "cy");
   };
 
-  const handleLocalImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-    showToast(`Inspecting & vetting '${file.name}'…`, undefined, "cy");
-    const res = await fetch("/api/mods/import-raw", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/octet-stream",
-        "X-ViceDock-Filename": encodeURIComponent(file.name),
-      },
-      body: file,
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast(
-        "Import blocked by vetter",
-        data.error || "Security vetter rejected this package.",
-        "er"
-      );
-      return;
-    }
-    setState(data.state);
-    const mod = data.mod as LibraryModRecord;
+  const formatSingleImportSuccess = (mod: LibraryModRecord) => {
     const helpers = Array.isArray(mod?.manifest?.excludedHelpers)
       ? mod.manifest.excludedHelpers
       : [];
@@ -219,11 +217,262 @@ export function App() {
       mod.manifest.touchesSave ? "Auto-backup armed" : "",
       helpers.length > 0 ? `Helper excluded: ${helpers.join(", ")}` : "",
     ].filter(Boolean);
-    showToast(
-      `Imported ${mod.manifest.name} v${mod.manifest.version}`,
-      parts.join(" · "),
-      mod.verdict === "PASS" ? "ok" : "wa"
+    return {
+      title: `Imported ${mod.manifest.name} v${mod.manifest.version}`,
+      detail: parts.join(" · "),
+      tone: (mod.verdict === "PASS" ? "ok" : "wa") as ToastMessage["tone"],
+    };
+  };
+
+  const runBatchImport = async <T,>(
+    items: T[],
+    getLabel: (item: T) => string,
+    sendOne: (item: T, allowOverride: boolean) => Promise<Response>,
+    allowOverride = false
+  ) => {
+    if (items.length === 0) return;
+    if (importingRef.current) {
+      showToast("Import already in progress", "Wait for the current import to finish.", "wa");
+      return;
+    }
+    importingRef.current = true;
+    setImporting(true);
+    let okCount = 0;
+    let firstMod: LibraryModRecord | null = null;
+    let firstError: string | null = null;
+    let anyWarn = false;
+    let pendingOverride: {
+      item: T;
+      label: string;
+      error: string;
+      findings: Array<{
+        severity: "critical" | "high" | "medium" | "info";
+        code: string;
+        message: string;
+        detail?: string;
+      }>;
+    } | null = null;
+    try {
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const label = getLabel(item);
+        showToast(
+          items.length === 1
+            ? `Inspecting & vetting '${label}'…`
+            : `Importing ${i + 1}/${items.length}: ${label}…`,
+          undefined,
+          "cy"
+        );
+        try {
+          const res = await sendOne(item, allowOverride);
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const errMsg =
+              data.error || "Security vetter rejected this package.";
+            if (
+              res.status === 422 &&
+              data.overridable === true &&
+              !allowOverride &&
+              !pendingOverride
+            ) {
+              pendingOverride = {
+                item,
+                label,
+                error: errMsg,
+                findings: Array.isArray(data.findings) ? data.findings : [],
+              };
+            }
+            firstError = firstError ?? `${label}: ${errMsg}`;
+            continue;
+          }
+          if (data.state) setState(data.state);
+          const mod = data.mod as LibraryModRecord;
+          if (!firstMod) firstMod = mod;
+          if (mod?.verdict && mod.verdict !== "PASS") anyWarn = true;
+          okCount++;
+        } catch (err) {
+          firstError =
+            firstError ??
+            `${label}: ${err instanceof Error ? err.message : "Network error during import."}`;
+        }
+      }
+
+      if (okCount > 0) {
+        setTab("mods");
+      }
+
+      if (pendingOverride) {
+        const target = pendingOverride;
+        setVetterOverridePrompt({
+          label: target.label,
+          error: target.error,
+          findings: target.findings,
+          retry: async () => {
+            setVetterOverridePrompt(null);
+            await runBatchImport([target.item], getLabel, sendOne, true);
+          },
+        });
+      }
+
+      if (items.length === 1) {
+        if (okCount === 1 && firstMod) {
+          const msg = formatSingleImportSuccess(firstMod);
+          showToast(msg.title, msg.detail, msg.tone);
+        } else if (!pendingOverride) {
+          showToast(
+            "Import blocked by vetter",
+            firstError || "Security vetter rejected this package.",
+            "er"
+          );
+        }
+      } else if (okCount === items.length) {
+        showToast(
+          `Imported ${okCount} mod(s)`,
+          anyWarn ? "Review vetting warnings on imported items." : "Ready to stage & launch.",
+          anyWarn ? "wa" : "ok"
+        );
+      } else if (okCount > 0) {
+        showToast(
+          `Imported ${okCount}/${items.length} mod(s)`,
+          firstError || "One or more files could not be imported.",
+          "wa"
+        );
+      } else if (!pendingOverride) {
+        showToast(
+          "Import failed",
+          firstError || "No files could be imported.",
+          "er"
+        );
+      }
+    } finally {
+      importingRef.current = false;
+      setImporting(false);
+    }
+  };
+
+  const importFiles = async (files: File[]) => {
+    await runBatchImport(
+      files,
+      (file) => file.name,
+      (file, allowOverride) =>
+        fetch("/api/mods/import-raw", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "X-ViceDock-Filename": encodeURIComponent(file.name),
+            ...(allowOverride ? { "X-ViceDock-Allow-Override": "true" } : {}),
+          },
+          body: file,
+        })
     );
+  };
+
+  const importLocalPaths = async (paths: string[]) => {
+    await runBatchImport(
+      paths,
+      (filePath) => filePath.split(/[\\/]/).pop() || filePath,
+      (filePath, allowOverride) =>
+        fetch("/api/mods/import-path", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            filePath,
+            ...(allowOverride ? { allowOverride: true } : {}),
+          }),
+        })
+    );
+  };
+
+  const importFilesRef = useRef(importFiles);
+  importFilesRef.current = importFiles;
+  const importLocalPathsRef = useRef(importLocalPaths);
+  importLocalPathsRef.current = importLocalPaths;
+
+  useEffect(() => {
+    const clearOverlay = () => {
+      dragDepthRef.current = 0;
+      setDragOverlay({ active: false, count: 0, names: [] });
+    };
+
+    const onTauriEnter = (e: Event) => {
+      const detail = (e as CustomEvent<{ count?: number; names?: string[] }>).detail;
+      const names = Array.isArray(detail?.names) ? detail.names : [];
+      const count =
+        typeof detail?.count === "number" && detail.count > 0
+          ? detail.count
+          : names.length;
+      setDragOverlay({ active: true, count, names });
+    };
+    const onTauriLeave = () => {
+      clearOverlay();
+    };
+    const onTauriDrop = (e: Event) => {
+      const detail = (e as CustomEvent<{ paths?: string[] }>).detail;
+      clearOverlay();
+      const paths = Array.isArray(detail?.paths) ? detail.paths.filter(Boolean) : [];
+      if (paths.length > 0) {
+        void importLocalPathsRef.current(paths);
+      }
+    };
+
+    const hasFiles = (e: DragEvent) =>
+      Array.from(e.dataTransfer?.types ?? []).includes("Files");
+
+    const onDragEnter = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepthRef.current += 1;
+      const count = e.dataTransfer?.items?.length ?? e.dataTransfer?.files?.length ?? 0;
+      setDragOverlay({ active: true, count, names: [] });
+    };
+    const onDragOver = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = "copy";
+      }
+    };
+    const onDragLeave = (e: DragEvent) => {
+      if (dragDepthRef.current <= 0) return;
+      e.preventDefault();
+      dragDepthRef.current -= 1;
+      if (dragDepthRef.current === 0) {
+        clearOverlay();
+      }
+    };
+    const onDrop = (e: DragEvent) => {
+      if (!hasFiles(e) && !e.dataTransfer?.files?.length) return;
+      e.preventDefault();
+      clearOverlay();
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      if (files.length > 0) {
+        void importFilesRef.current(files);
+      }
+    };
+
+    window.addEventListener("playnmod:drag-enter", onTauriEnter);
+    window.addEventListener("playnmod:drag-leave", onTauriLeave);
+    window.addEventListener("playnmod:drag-drop", onTauriDrop);
+    window.addEventListener("dragenter", onDragEnter);
+    window.addEventListener("dragover", onDragOver);
+    window.addEventListener("dragleave", onDragLeave);
+    window.addEventListener("drop", onDrop);
+    return () => {
+      window.removeEventListener("playnmod:drag-enter", onTauriEnter);
+      window.removeEventListener("playnmod:drag-leave", onTauriLeave);
+      window.removeEventListener("playnmod:drag-drop", onTauriDrop);
+      window.removeEventListener("dragenter", onDragEnter);
+      window.removeEventListener("dragover", onDragOver);
+      window.removeEventListener("dragleave", onDragLeave);
+      window.removeEventListener("drop", onDrop);
+    };
+  }, []);
+
+  const handleLocalImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    if (files.length === 0) return;
+    await importFiles(files);
   };
 
   const applyStage = async () => {
@@ -552,6 +801,7 @@ export function App() {
               runtimeConflictPrompt={runtimeConflictPrompt}
               helperBusyKey={helperBusyKey}
               overrideBusy={overrideBusy}
+              importing={importing}
               onImportFile={handleLocalImport}
               onToggleMod={toggleMod}
               onRemoveMod={removeMod}
@@ -639,6 +889,38 @@ export function App() {
 
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
 
+      {dragOverlay.active && (
+        <div className="fixed inset-0 z-50 pointer-events-none flex items-center justify-center bg-[#0A0C12]/80 backdrop-blur-sm p-6">
+          <div className="border-2 border-dashed border-[#FF4F9A] bg-[#11141D]/95 rounded-[16px] px-10 py-9 max-w-lg w-full text-center shadow-2xl space-y-3">
+            <div className="mx-auto w-14 h-14 rounded-[14px] bg-[#FF4F9A]/15 border border-[#FF4F9A]/40 flex items-center justify-center text-[#FF4F9A]">
+              <Upload className="w-7 h-7 stroke-[2]" />
+            </div>
+            <div className="font-display text-xl font-semibold text-[#E8EAF2]">
+              {dragOverlay.count > 0
+                ? `Drop ${dragOverlay.count} file(s) to import`
+                : "Drop mod files to import"}
+            </div>
+            <div className="text-xs font-mono text-[#3BE1D0]">
+              .zip · .asi · .dll · .lua · .luau · .ini · .json
+            </div>
+            {dragOverlay.names.length > 0 && (
+              <div className="pt-1 space-y-1 text-xs text-[#9AA1B8]">
+                {dragOverlay.names.slice(0, 3).map((name, idx) => (
+                  <div key={`${name}-${idx}`} className="font-mono text-[#E8EAF2] truncate">
+                    {name}
+                  </div>
+                ))}
+                {dragOverlay.names.length > 3 && (
+                  <div className="text-[#9AA1B8]">
+                    +{dragOverlay.names.length - 3} more
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       <HelperConfirmModal
         info={helperConfirm}
         platform={state.paths.platform}
@@ -662,6 +944,16 @@ export function App() {
       />
 
       <PeInspectionModal mod={inspectPe} onClose={() => setInspectPe(null)} />
+
+      <VetterOverrideModal
+        prompt={vetterOverridePrompt}
+        busy={importing}
+        onCancel={() => setVetterOverridePrompt(null)}
+        onConfirm={() => {
+          if (!vetterOverridePrompt) return;
+          void vetterOverridePrompt.retry();
+        }}
+      />
 
       <RestoreBackupModal
         backup={restoreConfirm}
