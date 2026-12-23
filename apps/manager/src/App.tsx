@@ -567,6 +567,33 @@ export function App() {
     }
   };
 
+  const [offer, setOffer] = useState<{
+    from: string; to: string; token: string; updated: number; existing: number; count: number;
+    source: string; destination: string;
+  } | null>(null);
+  const [saveBackup, setSaveBackup] = useState<string | null>(null);
+  const [copying, setCopying] = useState(false);
+  const transfer = async () => {
+    if (!offer || copying) return;
+    setCopying(true);
+    try {
+      const res = await fetch("/api/save-transfer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-PNM-Transfer": "confirm" },
+        body: JSON.stringify({ token: offer.token }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Check the save folders.");
+      if (data.backup) setSaveBackup(data.backup);
+      else showToast("Story saves copied");
+    } catch (err) {
+      showToast("Transfer failed", String(err), "er");
+    } finally {
+      setCopying(false);
+      setOffer(null);
+    }
+  };
+
   const saveLauncherConfig = async (patch: {
     launcherCommand?: string;
     autoRevertOnExit?: boolean;
@@ -587,6 +614,8 @@ export function App() {
     setState(data.state);
     setLauncherInput(data.state.launcherCommand);
     setLayerDrafts(data.state.layerOverrides ?? {});
+    if (data.offer) return setOffer(data.offer);
+    if (data.transferError) return showToast("Layer changed", data.transferError, "er");
     showToast("Saved Play 'n' Mod runtime configuration", undefined, "ok");
   };
 
@@ -774,6 +803,42 @@ export function App() {
 
   return (
     <div className="h-screen overflow-hidden flex bg-[#0A0C12] text-[#E8EAF2]">
+      {saveBackup && (
+        <dialog ref={el => { if (el && !el.open) el.showModal(); }}
+          onCancel={() => setSaveBackup(null)} aria-label="Story saves copied"
+          className="m-auto w-[460px] max-w-[95vw] rounded-xl bg-[#151926] p-6 text-white backdrop:bg-black/70">
+          <h2 className="text-lg font-semibold">Story saves copied</h2>
+          <p className="mt-3 text-sm">Your previous saves are backed up here.</p>
+          <code className="my-3 block break-all select-all text-xs">{saveBackup}</code>
+          <button className="rounded-lg px-3 py-2 bg-indigo-600" onClick={() => setSaveBackup(null)}>Done</button>
+        </dialog>
+      )}
+      {offer && (
+        <dialog ref={el => { if (el && !el.open) el.showModal(); }}
+          onCancel={e => { e.preventDefault(); if (!copying) setOffer(null); }}
+          aria-labelledby="transfer-title"
+          className="m-auto w-[460px] max-w-[95vw] rounded-xl border border-white/10 bg-[#151926] p-6 text-sm text-white backdrop:bg-black/70">
+          <h2 id="transfer-title" className="text-lg font-semibold">Continue from {offer.from}?</h2>
+          <p className="my-3">Copy {offer.count} story save slots to {offer.to}? Close the game first.
+            Your {offer.from} saves and {offer.to} settings will stay in place.</p>
+          <div className="rounded-lg bg-black/25 p-3">
+            <p>{offer.from} · {new Date(offer.updated).toLocaleString()}</p>
+            <p>{offer.to} · {offer.existing ? new Date(offer.existing).toLocaleString() : "No story saves"}</p>
+          </div>
+          {offer.existing > 0 && <p className="mt-3 text-amber-300">
+            {offer.existing > offer.updated && "The destination has newer saves. "}
+            All {offer.to} story slots will be backed up and replaced.</p>}
+          <details className="my-3 text-xs text-slate-300 break-all">
+            <summary>Save folders</summary><p>From {offer.source}</p><p>To {offer.destination}</p>
+          </details>
+          <div className="flex justify-end gap-3">
+            <button autoFocus disabled={copying} className="rounded-lg px-3 py-2 bg-white/10"
+              onClick={() => setOffer(null)}>Switch without copying</button>
+            <button disabled={copying} className="rounded-lg px-3 py-2 bg-indigo-600"
+              onClick={transfer}>{copying ? "Copying…" : "Copy saves"}</button>
+          </div>
+        </dialog>
+      )}
       <Sidebar
         tab={tab}
         onSelectTab={setTab}
