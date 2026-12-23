@@ -1,3 +1,4 @@
+import { copyProgress, preview, saveRoot } from "./save-transfer.js";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -751,6 +752,21 @@ async function runCliHooksIfRequested(): Promise<boolean> {
   return false;
 }
 
+function transferOffer(from: LayerId) {
+  if (from === config.activeLayerId) return;
+  const layers = resolveAllLayers(config.paths, config.layerOverrides);
+  const a = layers.find(l => l.profile.id === from);
+  const b = layers.find(l => l.profile.id === config.activeLayerId);
+  if (!a || !b) return;
+  const source = saveRoot(config.paths, a);
+  const destination = saveRoot(config.paths, b);
+  if (!source || !destination) return;
+  const plan = preview(source, destination);
+  if (plan) return { ...plan, from: a.profile.name, to: b.profile.name };
+}
+
+let pendingTransfer: { from: LayerId; to: LayerId; token: string } | undefined;
+
 const server = http.createServer(async (req, res) => {
   if (req.method === "OPTIONS") {
     res.writeHead(204, {
@@ -1431,7 +1447,28 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === "POST" && p === "/api/save-transfer") {
+      const body = await readJsonBody(req);
+      const pending = pendingTransfer;
+      if (req.headers["x-pnm-transfer"] !== "confirm" || !pending ||
+          pending.to !== config.activeLayerId || pending.token !== body.token ||
+          !["idle", "error"].includes(launchState.status)) {
+        sendJson(res, 409, { error: "Close the game and switch layers again." });
+        return;
+      }
+      pendingTransfer = undefined;
+      const plan = transferOffer(pending.from);
+      if (!plan || plan.token !== pending.token) {
+        sendJson(res, 409, { error: "Saves changed. Switch layers again." });
+        return;
+      }
+      const backup = copyProgress(plan.source, plan.destination, plan.token);
+      sendJson(res, 200, { backup });
+      return;
+    }
+
     if (req.method === "PATCH" && p === "/api/config") {
+      const before = config.activeLayerId;
       const body = await readJsonBody(req);
       if (body.activeLayerId !== undefined && !LAYER_IDS.includes(body.activeLayerId as LayerId)) {
         sendJson(res, 400, { error: "Unknown compatibility layer." });
@@ -1482,7 +1519,18 @@ const server = http.createServer(async (req, res) => {
         config.paths = { ...config.paths, ...(body.paths as Partial<ViceDockPaths>) };
       }
       writeJsonAtomic(CONFIG_PATH, config);
-      sendJson(res, 200, { config, state: buildStateSnapshot() });
+      pendingTransfer = undefined;
+      let offer;
+      let transferError;
+      if (before !== config.activeLayerId && ["idle", "error"].includes(launchState.status)) {
+        try {
+          offer = transferOffer(before);
+          if (offer) pendingTransfer = { from: before, to: config.activeLayerId, token: offer.token };
+        } catch {
+          transferError = "Could not verify the save folders. No progress was copied.";
+        }
+      }
+      sendJson(res, 200, { config, state: buildStateSnapshot(), offer, transferError });
       return;
     }
 
