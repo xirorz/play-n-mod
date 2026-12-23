@@ -243,6 +243,7 @@ jobs:
       - name: Create GitHub Release & upload assets
         uses: softprops/action-gh-release@v2
         with:
+          fail_on_unmatched_files: true
           tag_name: v0.1.5
           target_commitish: 3e2de5ea84806a6cb761899c783b3d5c75e7722f
           name: Play 'n' Mod v0.1.5
