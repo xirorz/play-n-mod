@@ -1,6 +1,6 @@
 [package]
 name = "play-n-mod"
-version = "0.1.4"
+version = "0.1.5"
 description = "Play 'n' Mod — Local Mod Manager & Direct Launcher"
 authors = ["Play 'n' Mod"]
 edition = "2021"

@@ -2,6 +2,18 @@
 
 Each tagged release (`v*`) automatically publishes its matching section from this file as the GitHub Release description.
 
+## v0.1.5
+
+### Compatibility layer launch fix
+
+Play 'n' Mod could stage mods for Vodka and start LarpCity instead. Desktop and command-line launches now use the launcher configured for the selected layer. The launch preview shows the same command.
+
+### After updating
+
+Check the launcher command in Paths & Runtime for each layer you use. If you previously used a global command for Vodka, select Vodka and save its command there once. LarpCity keeps the legacy default. A missing launcher or a changed selection stops the launch before staging.
+
+Switching layers can show different saves. This update leaves your saves in place.
+
 ## v0.1.4
 
 ### Why this release
