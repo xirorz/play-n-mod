@@ -8,7 +8,7 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vicedock-launch-test-"));
 process.env.VICEDOCK_NO_LISTEN = "1";
 process.env.VICEDOCK_DATA_DIR = path.join(tmpRoot, "appdata");
 
-const { executeLaunchLifecycle, buildCleanChildEnv } = await import("../server/index.js");
+const { executeLaunchLifecycle, buildCleanChildEnv, selectedLauncher } = await import("../server/index.js");
 
 afterAll(() => {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -198,11 +198,13 @@ describe("ViceDock launch lifecycle (isolated tmpdir)", () => {
     const dryRes = await executeLaunchLifecycle({
       library: [viseMod],
       paths,
-      launcherCommand,
+      launcherCommand: "exit 91",
+      layerOverride: { launcherCommand },
       autoRevertOnExit: true,
       dryRun: true,
       waitForExit: true,
     });
+    expect(dryRes.command).toBe(launcherCommand);
     expect(dryRes.dryRun).toBe(true);
     expect(dryRes.plan.actions).toHaveLength(1);
     expect(dryRes.plan.cleanupActions).toEqual([]);
@@ -211,7 +213,8 @@ describe("ViceDock launch lifecycle (isolated tmpdir)", () => {
     const launchRes = await executeLaunchLifecycle({
       library: [viseMod],
       paths,
-      launcherCommand,
+      launcherCommand: "exit 91",
+      layerOverride: { launcherCommand },
       autoRevertOnExit: true,
       dryRun: false,
       waitForExit: true,
@@ -252,5 +255,19 @@ describe("ViceDock launch lifecycle (isolated tmpdir)", () => {
     expect(cleaned.LD_LIBRARY_PATH).toBe("/opt/custom/lib");
     expect(cleaned.PATH).toBe(`/usr/local/bin${path.delimiter}/usr/bin`);
     expect(cleaned.XDG_DATA_DIRS).toBe("/usr/share");
+  });
+});
+
+describe("Layer launcher selection", () => {
+  it("keeps the legacy LarpCity default out of Vodka", () => {
+    const legacy = { launcherCommand: "larp", layerOverrides: {} };
+    expect(selectedLauncher({ ...legacy, activeLayerId: "vodka" })).toBe("");
+    expect(selectedLauncher({ ...legacy, activeLayerId: "larpcity" })).toBe("larp");
+    const layerOverrides = {
+      vodka: { launcherCommand: " vodka " },
+      larpcity: { launcherCommand: "city" },
+    };
+    expect(selectedLauncher({ ...legacy, layerOverrides, activeLayerId: "vodka" })).toBe("vodka");
+    expect(selectedLauncher({ ...legacy, layerOverrides, activeLayerId: "larpcity" })).toBe("city");
   });
 });

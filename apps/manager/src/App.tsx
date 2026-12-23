@@ -577,7 +577,7 @@ export function App() {
     const res = await fetch("/api/config", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
+      body: JSON.stringify({ ...patch, expectedLayerId: state?.activeLayerId }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -596,7 +596,7 @@ export function App() {
       const res = await fetch("/api/launch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ dryRun }),
+        body: JSON.stringify({ dryRun, expectedLayerId: state?.activeLayerId }),
       });
       const data = await res.json();
       if (!res.ok) {

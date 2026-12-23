@@ -57,7 +57,7 @@ export function PathsRuntimeView({
         </div>
 
         <div className="space-y-1.5">
-          <div className="vd-label">Launcher command or executable</div>
+          <div className="vd-label">Launcher command for {state.activeLayer?.profile.name ?? state.activeLayerId}</div>
           <input
             type="text"
             value={launcherInput}
@@ -78,7 +78,7 @@ export function PathsRuntimeView({
             onClick={onSaveLauncherCommand}
             className="h-10 px-4 rounded-[8px] bg-[#FF4F9A] hover:brightness-110 text-[#0A0C12] text-sm font-semibold cursor-pointer transition"
           >
-            Save Launcher Command
+            Save for {state.activeLayer?.profile.name ?? state.activeLayerId}
           </button>
         </div>
       </div>
