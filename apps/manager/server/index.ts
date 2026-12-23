@@ -85,6 +85,27 @@ export function defaultLauncherCommandForPlatform(paths: ViceDockPaths): string 
   )}" --execute`;
 }
 
+// The old global default points to LarpCity. Never borrow that command
+// for another layer, even if the previous launch used it successfully.
+export function selectedLauncher(
+  cfg: Pick<ManagerConfig, "activeLayerId" | "layerOverrides" | "launcherCommand">
+): string {
+  const id = cfg.activeLayerId;
+  return cfg.layerOverrides[id]?.launcherCommand?.trim() ||
+    (id === "larpcity" ? cfg.launcherCommand.trim() : "");
+}
+
+function setSelectedLauncher(cfg: ManagerConfig, value: string) {
+  const id = cfg.activeLayerId;
+  const next = { ...cfg.layerOverrides[id] };
+  const command = value.trim();
+  if (command) next.launcherCommand = command;
+  else delete next.launcherCommand;
+  if (Object.keys(next).length) cfg.layerOverrides[id] = next;
+  else delete cfg.layerOverrides[id];
+  if (id === "larpcity") cfg.launcherCommand = command || defaultLauncherCommandForPlatform(cfg.paths);
+}
+
 export function createIdleLaunchState(): LaunchState {
   return {
     status: "idle",
@@ -332,7 +353,7 @@ function buildStateSnapshot() {
     activeLayer,
     activeWinePrefix,
     runtimes,
-    launcherCommand: config.launcherCommand,
+    launcherCommand: selectedLauncher(config),
     autoRevertOnExit: config.autoRevertOnExit,
     launchState,
     library: annotatedLibrary,
@@ -432,6 +453,8 @@ export async function executeLaunchLifecycle(
   opts: LaunchLifecycleOptions
 ): Promise<LaunchLifecycleResult> {
   const layerId = opts.layerId ?? "larpcity";
+  const command = opts.layerOverride?.launcherCommand?.trim() || opts.launcherCommand.trim();
+  if (!command) throw new Error("No launcher configured for " + layerId);
   const layerInfo =
     opts.layerInfo ?? resolveLayerModsDir(layerId, { paths: opts.paths });
   const plan = computeStagingPlan(
@@ -449,7 +472,7 @@ export async function executeLaunchLifecycle(
       dryRun: Boolean(opts.dryRun),
       blocked: true,
       plan,
-      command: opts.launcherCommand,
+      command,
       autoRevertOnExit: opts.autoRevertOnExit,
       backupName: null,
       stagedCount: 0,
@@ -464,7 +487,7 @@ export async function executeLaunchLifecycle(
       dryRun: true,
       blocked: false,
       plan,
-      command: opts.launcherCommand,
+      command,
       autoRevertOnExit: opts.autoRevertOnExit,
       backupName: null,
       stagedCount: 0,
@@ -526,7 +549,7 @@ export async function executeLaunchLifecycle(
     }
   }
 
-  const child = spawn(opts.launcherCommand, {
+  const child = spawn(command, {
     shell: true,
     detached: false,
     stdio: "ignore",
@@ -584,7 +607,7 @@ export async function executeLaunchLifecycle(
       dryRun: false,
       blocked: false,
       plan,
-      command: opts.launcherCommand,
+      command,
       autoRevertOnExit: opts.autoRevertOnExit,
       backupName,
       stagedCount: applied.managedFiles.length,
@@ -598,7 +621,7 @@ export async function executeLaunchLifecycle(
     dryRun: false,
     blocked: false,
     plan,
-    command: opts.launcherCommand,
+    command,
     autoRevertOnExit: opts.autoRevertOnExit,
     backupName,
     stagedCount: applied.managedFiles.length,
@@ -698,10 +721,14 @@ async function runCliHooksIfRequested(): Promise<boolean> {
   }
 
   if (process.argv.includes("--launch")) {
+    if (!selectedLauncher(config)) {
+      console.error("Set a launcher for " + config.activeLayerId + " in Paths & Runtime.");
+      process.exit(1);
+    }
     const res = await executeLaunchLifecycle({
       library,
       paths: config.paths,
-      launcherCommand: config.launcherCommand,
+      launcherCommand: selectedLauncher(config),
       autoRevertOnExit: config.autoRevertOnExit,
       layerId: config.activeLayerId,
       layerInfo: getActiveLayerInfo(),
@@ -1398,7 +1425,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && p === "/api/launch/status") {
       sendJson(res, 200, {
         launchState,
-        launcherCommand: config.launcherCommand,
+        launcherCommand: selectedLauncher(config),
         autoRevertOnExit: config.autoRevertOnExit,
       });
       return;
@@ -1406,6 +1433,14 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "PATCH" && p === "/api/config") {
       const body = await readJsonBody(req);
+      if (body.activeLayerId !== undefined && !LAYER_IDS.includes(body.activeLayerId as LayerId)) {
+        sendJson(res, 400, { error: "Unknown compatibility layer." });
+        return;
+      }
+      if (body.expectedLayerId !== undefined && body.expectedLayerId !== config.activeLayerId) {
+        sendJson(res, 409, { error: "The active layer changed. Refresh and try again." });
+        return;
+      }
       if (
         typeof body.activeLayerId === "string" &&
         LAYER_IDS.includes(body.activeLayerId as LayerId)
@@ -1435,7 +1470,7 @@ const server = http.createServer(async (req, res) => {
         config.layerOverrides = nextOverrides;
       }
       if (typeof body.launcherCommand === "string") {
-        config.launcherCommand = body.launcherCommand.trim();
+        setSelectedLauncher(config, body.launcherCommand);
       }
       if (typeof body.autoRevertOnExit === "boolean") {
         config.autoRevertOnExit = body.autoRevertOnExit;
@@ -1454,6 +1489,10 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && p === "/api/launch") {
       const body = await readJsonBody(req);
       const dryRun = body.dryRun === true;
+      if (body.expectedLayerId !== undefined && body.expectedLayerId !== config.activeLayerId) {
+        sendJson(res, 409, { error: "The active layer changed. Refresh before launching." });
+        return;
+      }
       if (!dryRun && (launchState.status === "running" || launchState.status === "staging")) {
         sendJson(res, 409, {
           error: "Game launcher process is already running.",
@@ -1461,16 +1500,16 @@ const server = http.createServer(async (req, res) => {
         });
         return;
       }
-      if (!dryRun && !config.launcherCommand.trim()) {
+      if (!selectedLauncher(config)) {
         sendJson(res, 400, {
-          error: "Launcher command is empty. Configure it in Paths & Runtime.",
+          error: "Set a launcher for the selected layer in Paths & Runtime before launching.",
         });
         return;
       }
       const result = await executeLaunchLifecycle({
         library,
         paths: config.paths,
-        launcherCommand: config.launcherCommand,
+        launcherCommand: selectedLauncher(config),
         autoRevertOnExit: config.autoRevertOnExit,
         layerId: config.activeLayerId,
         layerInfo: getActiveLayerInfo(),
